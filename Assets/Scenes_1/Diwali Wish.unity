@@ -633,7 +633,7 @@ VideoPlayer:
   m_EnabledAudioTracks: 01
   m_DirectAudioMutes: 00
   m_ControlledAudioTrackCount: 1
-  m_PlayOnAwake: 1
+  m_PlayOnAwake: 0
   m_SkipOnDrop: 1
   m_Looping: 1
   m_WaitForFirstFrame: 1
@@ -1572,7 +1572,7 @@ MonoBehaviour:
   loopVideo: 1
   loadingIndicator: {fileID: 0}
   overlayUI: {fileID: 0}
-  fastLoadMode: 0
+  fastLoadMode: 1
   antiFlickerThreshold: 2
 --- !u!224 &4931851460583170405
 RectTransform:
