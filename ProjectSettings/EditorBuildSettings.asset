@@ -29,5 +29,8 @@ EditorBuildSettings:
   - enabled: 0
     path: Assets/Scenes_1/Rishabh.unity
     guid: 203e88e9cfd6044c5b4b860590d54e67
+  - enabled: 0
+    path: Assets/Scenes_1/Diwali Wish.unity
+    guid: a98090c723c341f9a27d814d8a72e0b7
   m_configObjects: {}
   m_UseUCBPForAssetBundles: 0
