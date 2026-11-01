@@ -1,0 +1,23 @@
+Use case: ads-marketing. Edit the supplied Diwali greeting card into a polished print-ready flat landscape card, same 3:2 aspect ratio, full bleed, no photographed mockup. Goal: substantially improve natural-image AR feature tracking while keeping ALL original wording, logos, contact details and the existing QR code. Use the supplied card as edit target and brand reference.
+Design: preserve red/black/ivory/gold Rionick Studios and Ghar360 branding. Replace the large mostly blank pale background with a balanced editorial layout integrating a richly detailed, unique hand-illustrated Diwali diya and architectural home motif near the CENTER of the card. Distribute distinct high-contrast medium-sized corners, edges, irregular illustrated leaf/flower clusters, carved diya details and architectural lines across the center and all quadrants. Prefer asymmetric non-repeating motifs and multiscale detail that survives a small camera preview; avoid identical tiled patterns, blur, shiny gradients and huge blank regions. Keep body text on calm high-contrast ivory areas, impeccably legible, and do not overlap any text. Make the center visually distinctive, rather than just tiny repeated text. Keep premium celebratory print design. The original red geometric Rionick logo and gold Ghar360 logo must remain recognizable and unchanged in identity.
+Text verbatim, preserve all:
+RIONICK STUDIOS
+GHAR360
+CREATE
+COLLABORATE
+GROW TOGEATHER
+A LITTLE DIWALI GIFT FROM
+RIONICK STUDIOS
+Dear
+This Diwali, as you celebrate new beginnings and dream of new possibilities, we wanted to share a small token of appreciation from all of us at Ghar360.
+We believe every great home begins with a vision, and every meaningful space begins with an idea. Through Ghar360, we’re working to make those visions easier to experience, explore, and bring to life, even before the first brick is laid.
+This little gift is a gesture of gratitude for the connection we’ve shared and the possibility of creating something meaningful together in the future.
+Wishing you and your family a very Happy Diwali filled with happiness, prosperity, and new beginnings.
+Warm wishes,
+Rishabh Rustagi
+Founder, Rionick Studios
+HAPPY DIWALI
+SCAN TO UNLOCK A SPECIAL DIWALI WISH
+WWW.RIONICK.COM | +91 8377935429 | HELLO@RIONICK.COM
+Preserve spelling GROW TOGEATHER exactly because same content is requested.
+CRITICAL QR: copy the existing QR block intact from the reference, preserving its black/white modules and white quiet zone; do not invent a decorative QR. No added text or watermark. Return only the finished card image.
