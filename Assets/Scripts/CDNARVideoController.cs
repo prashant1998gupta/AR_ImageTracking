@@ -47,6 +47,15 @@ public class CDNARVideoController : MonoBehaviour
     [Range(0.4f, 1f)]
     public float centreScreenFill = 0.92f;
 
+    [Tooltip("Soft halo around the floating video, made from the video's own colours, so it seems to " +
+             "light the space around it. 0 = off.")]
+    [Range(0f, 1f)]
+    public float ambientGlow = 0.75f;
+
+    [Tooltip("Size of the halo, as a multiple of the video's size.")]
+    [Range(1.2f, 4f)]
+    public float glowSpread = 2.4f;
+
     [Tooltip("How strongly the floating video reacts when the phone is moved. 0 = fixed to the screen. " +
              "1 = it hangs in the room: turn the phone and it slides away, then eases back to the centre.\n\n" +
              "Uses the phone's motion sensor. On iPhone the browser asks the viewer once to allow motion access.")]
@@ -497,6 +506,8 @@ public class CDNARVideoController : MonoBehaviour
                 motionFollow = followPhoneMotion,
                 recentreSeconds = recentreSeconds,
                 hideWhileFloating = ResolveHideWhileFloating(),
+                glowStrength = ambientGlow,
+                glowSpread = glowSpread,
             }, () => EndDetachedPlayback(true));
         }
 

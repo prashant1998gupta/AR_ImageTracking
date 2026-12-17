@@ -1618,6 +1618,15 @@ MonoBehaviour:
   resumeVideoOnRetrack: 1
   loopVideo: 1
   keepPlayingWhenTargetLost: 1
+  showInScreenCentre: 0
+  softEdge: 0
+  glideSeconds: 0.7
+  centreScreenFill: 0.92
+  ambientGlow: 0.25
+  glowSpread: 4
+  followPhoneMotion: 1
+  recentreSeconds: 0.25
+  hideWhileFloating: []
   showCloseButton: 1
   detachedBackdrop: {r: 0, g: 0, b: 0, a: 0.6}
   loadingIndicator: {fileID: 0}

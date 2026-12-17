@@ -31,6 +31,8 @@ public class ARDetachedVideoView : MonoBehaviour
         public float motionFollow;      // 0 = fixed to the screen, 1 = hangs in space as the phone turns
         public float recentreSeconds;   // how quickly it drifts back to the centre after the phone moves
         public GameObject[] hideWhileFloating;   // scan frame etc. that must not show over the video
+        public float glowStrength;      // 0 = no glow, 1 = strong halo of the video's own colours
+        public float glowSpread;        // halo size as a multiple of the video's size
     }
 
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -71,6 +73,12 @@ public class ARDetachedVideoView : MonoBehaviour
     private RawImage videoImage;
     private RectMask2D edgeMask;
     private Image backdropImage;
+
+    // Ambient glow: a tiny, heavily blurred copy of the video, drawn large behind it, so the
+    // video seems to light the space around it with its own colours.
+    private Transform glowPanel;
+    private RawImage glowImage;
+    private RenderTexture glowRT;
     private CanvasGroup videoGroup, closeGroup;
 
     // Pose of the video on the printed image, in camera space (frozen when the image is lost,
@@ -114,8 +122,30 @@ public class ARDetachedVideoView : MonoBehaviour
         backdropImage.raycastTarget = false;
         Stretch(backdropImage.rectTransform);
 
+        // --- ambient glow (between the dim and the video) ---
+        opt.glowStrength = Mathf.Clamp01(opt.glowStrength);
+        opt.glowSpread = Mathf.Clamp(opt.glowSpread, 1.1f, 4f);
+        if (opt.glowStrength > 0f)
+        {
+            glowRT = new RenderTexture(8, 8, 0) { name = "DetachedVideoGlow" };
+            glowRT.filterMode = FilterMode.Bilinear;
+            glowRT.wrapMode = TextureWrapMode.Clamp;
+
+            glowPanel = NewWorldCanvas("Glow", 4991).transform;
+            var glowMaskGo = NewChild("Falloff", glowPanel);
+            Stretch((RectTransform)glowMaskGo.transform);
+            // Fades from full in the middle to nothing at the rim.
+            glowMaskGo.AddComponent<RectMask2D>().softness =
+                new Vector2Int((int)(CanvasUnits * 0.5f), (int)(CanvasUnits * 0.5f));
+            glowImage = NewChild("Colour", glowMaskGo.transform).AddComponent<RawImage>();
+            glowImage.raycastTarget = false;
+            glowImage.texture = glowRT;
+            glowImage.color = Color.clear;
+            Stretch(glowImage.rectTransform);
+        }
+
         // --- the video panel ---
-        var videoCanvas = NewWorldCanvas("Video", 4991);
+        var videoCanvas = NewWorldCanvas("Video", 4992);
         videoPanel = videoCanvas.transform;
         videoGroup = videoCanvas.AddComponent<CanvasGroup>();
         videoGroup.blocksRaycasts = false;
@@ -254,6 +284,33 @@ public class ARDetachedVideoView : MonoBehaviour
     private void OnDestroy()
     {
         if (root != null) Destroy(root);
+        if (glowRT != null) { glowRT.Release(); Destroy(glowRT); }
+    }
+
+    // Shrink the current video frame down to 8x8 in halving steps (each step averages its
+    // neighbours), which leaves just the picture's broad colours. Drawn big, that is the glow.
+    private void UpdateGlowTexture(Texture tex)
+    {
+        if (glowRT == null || tex == null) return;
+        if ((Time.frameCount & 1) != 0) return;         // every other frame is plenty
+
+        RenderTexture prev = RenderTexture.active;
+        int s = 128;
+        RenderTexture a = RenderTexture.GetTemporary(s, s, 0);
+        a.filterMode = FilterMode.Bilinear;
+        Graphics.Blit(tex, a);
+        while (s > 16)
+        {
+            s /= 2;
+            RenderTexture b = RenderTexture.GetTemporary(s, s, 0);
+            b.filterMode = FilterMode.Bilinear;
+            Graphics.Blit(a, b);
+            RenderTexture.ReleaseTemporary(a);
+            a = b;
+        }
+        Graphics.Blit(a, glowRT);
+        RenderTexture.ReleaseTemporary(a);
+        RenderTexture.active = prev;
     }
 
     // ------------------------------------------------------------------ per frame
@@ -332,6 +389,16 @@ public class ARDetachedVideoView : MonoBehaviour
                 Mathf.RoundToInt(worldSoft / Mathf.Max(size.x, 1e-5f) * CanvasUnits),
                 Mathf.RoundToInt(worldSoft / Mathf.Max(size.y, 1e-5f) * CanvasUnits));
             if (edgeMask.softness != want) edgeMask.softness = want;
+        }
+
+        // Glow: follows the video, larger, and grows in as the video lifts off the image.
+        if (glowPanel != null)
+        {
+            UpdateGlowTexture(tex);
+            float spread = Mathf.LerpUnclamped(1f, opt.glowSpread, k);
+            glowPanel.SetPositionAndRotation(videoPanel.position, videoPanel.rotation);
+            glowPanel.localScale = new Vector3(size.x * spread / CanvasUnits, size.y * spread / CanvasUnits, 1f);
+            glowImage.color = tex != null ? new Color(1f, 1f, 1f, opt.glowStrength * k * fade) : Color.clear;
         }
 
         // Dim: a big panel just behind the video, always square to the camera.
