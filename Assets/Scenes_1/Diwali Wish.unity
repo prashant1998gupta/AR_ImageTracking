@@ -1569,6 +1569,9 @@ MonoBehaviour:
   cdnVideoUrl: https://cdn.jsdelivr.net/gh/prashant1998gupta/AR_ImageTracking@main/videos/Diwali_Wish_Ornate_V03.mp4
   webGLSoundTargetKey: Diwali_Wish
   resumeVideoOnRetrack: 1
+  keepPlayingWhenTargetLost: 1
+  showCloseButton: 1
+  detachedBackdrop: {r: 0, g: 0, b: 0, a: 0.92}
   loopVideo: 1
   loadingIndicator: {fileID: 0}
   overlayUI: {fileID: 0}

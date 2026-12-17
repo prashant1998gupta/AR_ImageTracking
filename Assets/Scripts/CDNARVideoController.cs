@@ -23,6 +23,18 @@ public class CDNARVideoController : MonoBehaviour
     [Tooltip("If true, the video will continuously loop. If false, it stops and waits for a re-track.")]
     public bool loopVideo = true;
 
+    [Header("Keep Playing When Target Lost")]
+    [Tooltip("OFF (default): the video pauses when the tracked image leaves the camera, as before.\n\n" +
+             "ON: when the image is lost the video keeps playing in a full-screen view, so the viewer can " +
+             "put the card down and keep watching. Scanning the image again snaps it back onto the card.")]
+    public bool keepPlayingWhenTargetLost = false;
+
+    [Tooltip("Show a close (x) button on the full-screen view. Closing pauses the video and returns to scanning.")]
+    public bool showCloseButton = true;
+
+    [Tooltip("Colour behind the full-screen video. Opaque black hides the camera feed; lower the alpha to let it show through.")]
+    public Color detachedBackdrop = new Color(0f, 0f, 0f, 0.92f);
+
     [Tooltip("Optional: A GameObject (like a loading spinner or UI text) to display while the video is buffering.")]
     public GameObject loadingIndicator;
 
@@ -52,6 +64,13 @@ public class CDNARVideoController : MonoBehaviour
     private bool pendingSeekAfterPrepare;
     private double pendingSeekTime;
     private int visibilityRecoveryAttempts;
+
+    // --- keep-playing-when-lost state ---
+    private ARDetachedVideoView detachedView;
+    private bool isDetached;
+    private int lastUnlockSerialAtPlay;
+    private static CDNARVideoController detachedOwner;   // only one video may play detached at a time
+    private static bool appQuitting;
 
     private const float VisibilityRecoveryDelaySeconds = 0.8f;
     private const int MaxVisibilityRecoveryAttemptsPerTrack = 1;
@@ -117,12 +136,19 @@ public class CDNARVideoController : MonoBehaviour
         videoPlayer.prepareCompleted += OnPrepareCompleted;
         videoPlayer.errorReceived += OnVideoError; // Very important for WebGL debugging
 
+        Application.quitting -= MarkQuitting;
+        Application.quitting += MarkQuitting;
+
         // Auto-prepare in the background IMMEDIATELY when the scene loads!
         videoPlayer.Prepare();
     }
 
     private void OnDestroy()
     {
+        if (detachedOwner == this) detachedOwner = null;
+        if (detachedView != null) detachedView.Hide();
+        isDetached = false;
+
         if (videoPlayer != null)
         {
             videoPlayer.loopPointReached -= OnVideoEndReached;
@@ -233,6 +259,20 @@ public class CDNARVideoController : MonoBehaviour
     {
         if (videoPlayer == null) return; // Happens momentarily before Awake completes
 
+        // A different target's video may still be playing full-screen: stop it, this one takes over.
+        if (detachedOwner != null && detachedOwner != this)
+        {
+            detachedOwner.EndDetachedPlayback(true);
+        }
+
+        // Our own video kept playing while the image was away: drop the full-screen view and
+        // carry on from the current time, back on the card.
+        bool resumingFromDetached = isDetached;
+        if (resumingFromDetached)
+        {
+            EndDetachedPlayback(false);
+        }
+
         // Hide renderer instantly upon retrack to hide the white gap (only in stable mode)
         if (videoRenderer != null)
         {
@@ -255,7 +295,7 @@ public class CDNARVideoController : MonoBehaviour
         pendingSeekAfterPrepare = false;
         RebindVideoOutputTargets();
 
-        if (hasFinished || !resumeVideoOnRetrack)
+        if (!resumingFromDetached && (hasFinished || !resumeVideoOnRetrack))
         {
             hasFinished = false;
             videoPlayer.time = 0;
@@ -285,6 +325,12 @@ public class CDNARVideoController : MonoBehaviour
 
     private void OnDisable()
     {
+        if (ShouldKeepPlayingDetached())
+        {
+            BeginDetachedPlayback();
+            return;
+        }
+
         if (pendingAudioRestoreCoroutine != null)
         {
             StopCoroutine(pendingAudioRestoreCoroutine);
@@ -323,6 +369,80 @@ public class CDNARVideoController : MonoBehaviour
         hasFinished = true;
         vp.Pause();
         vp.time = 0;
+
+        // A non-looping video that finished while full-screen has nothing left to show.
+        if (isDetached) EndDetachedPlayback(false);
+    }
+
+    // =====================================================================
+    //  Keep playing when the target is lost
+    // =====================================================================
+
+    private static void MarkQuitting() { appQuitting = true; }
+
+    /// <summary>True only for a genuine "image left the camera while the video was on screen".
+    /// Scene unloads, app quit, and the tracker's start-up deactivation must still pause.</summary>
+    private bool ShouldKeepPlayingDetached()
+    {
+        if (!keepPlayingWhenTargetLost || appQuitting) return false;
+        if (videoPlayer == null || !videoPlayer.isPrepared || !videoPlayer.isPlaying) return false;
+        if (!gameObject.scene.isLoaded) return false;       // scene is being unloaded
+        if (videoPlayer.time < 0.15d) return false;          // never really started (page-load deactivation)
+        return true;
+    }
+
+    private void BeginDetachedPlayback()
+    {
+        // Coroutines die with this (now inactive) object - stop them cleanly, and hand the
+        // iOS "restore sound after the user taps" wait over to the persistent view object.
+        bool audioRestoreWasPending = pendingAudioRestoreCoroutine != null;
+        if (pendingAudioRestoreCoroutine != null) { StopCoroutine(pendingAudioRestoreCoroutine); pendingAudioRestoreCoroutine = null; }
+        if (pendingVisibilityRecoveryCoroutine != null) { StopCoroutine(pendingVisibilityRecoveryCoroutine); pendingVisibilityRecoveryCoroutine = null; }
+
+        if (loadingIndicator != null) loadingIndicator.SetActive(false);
+        if (overlayUI != null) overlayUI.SetActive(false);
+
+        if (detachedOwner != null && detachedOwner != this) detachedOwner.EndDetachedPlayback(true);
+
+        if (detachedView == null)
+        {
+            detachedView = videoPlayer.gameObject.AddComponent<ARDetachedVideoView>();
+            detachedView.Build(videoPlayer, showCloseButton, detachedBackdrop, () => EndDetachedPlayback(true));
+        }
+
+        isDetached = true;
+        detachedOwner = this;
+        detachedView.Show();
+
+        if (audioRestoreWasPending)
+        {
+            pendingAudioRestoreCoroutine = detachedView.StartCoroutine(RestoreAudioAfterPlaybackStarts(lastUnlockSerialAtPlay));
+        }
+    }
+
+    /// <summary>Leave the full-screen view. pauseVideo = true when the viewer closed it or another
+    /// target took over; false when this target was scanned again and playback simply continues.</summary>
+    public void EndDetachedPlayback(bool pauseVideo)
+    {
+        if (detachedOwner == this) detachedOwner = null;
+        if (!isDetached) return;
+        isDetached = false;
+
+        if (detachedView != null)
+        {
+            if (pendingAudioRestoreCoroutine != null)
+            {
+                detachedView.StopCoroutine(pendingAudioRestoreCoroutine);
+                pendingAudioRestoreCoroutine = null;
+            }
+            detachedView.Hide();
+        }
+
+        if (pauseVideo && videoPlayer != null)
+        {
+            ApplyWebGLAutoplayMute(false);
+            if (videoPlayer.isPlaying) videoPlayer.Pause();
+        }
     }
 
     private void PlayVideoWithWebGLAutoplayFallback()
@@ -335,6 +455,7 @@ public class CDNARVideoController : MonoBehaviour
         if (RequiresWebGLSoundUnlock())
         {
             int unlockSerialAtPlay = GetWebGLSoundUnlockSerial();
+            lastUnlockSerialAtPlay = unlockSerialAtPlay;
             ApplyWebGLAutoplayMute(true);
 
             if (pendingAudioRestoreCoroutine != null)
