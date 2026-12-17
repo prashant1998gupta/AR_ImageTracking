@@ -1619,7 +1619,7 @@ MonoBehaviour:
   loopVideo: 1
   keepPlayingWhenTargetLost: 1
   showCloseButton: 1
-  detachedBackdrop: {r: 0, g: 0, b: 0, a: 0.92}
+  detachedBackdrop: {r: 0, g: 0, b: 0, a: 0.6}
   loadingIndicator: {fileID: 0}
   overlayUI: {fileID: 0}
   fastLoadMode: 1

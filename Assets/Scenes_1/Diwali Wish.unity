@@ -1570,8 +1570,12 @@ MonoBehaviour:
   webGLSoundTargetKey: Diwali_Wish
   resumeVideoOnRetrack: 1
   keepPlayingWhenTargetLost: 1
+  showInScreenCentre: 0
+  softEdge: 0.12
+  glideSeconds: 0.7
+  centreScreenFill: 0.92
   showCloseButton: 1
-  detachedBackdrop: {r: 0, g: 0, b: 0, a: 0.92}
+  detachedBackdrop: {r: 0, g: 0, b: 0, a: 0.6}
   loopVideo: 1
   loadingIndicator: {fileID: 0}
   overlayUI: {fileID: 0}

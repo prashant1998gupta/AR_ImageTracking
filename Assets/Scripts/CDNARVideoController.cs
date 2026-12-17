@@ -25,15 +25,47 @@ public class CDNARVideoController : MonoBehaviour
 
     [Header("Keep Playing When Target Lost")]
     [Tooltip("OFF (default): the video pauses when the tracked image leaves the camera, as before.\n\n" +
-             "ON: when the image is lost the video keeps playing in a full-screen view, so the viewer can " +
-             "put the card down and keep watching. Scanning the image again snaps it back onto the card.")]
+             "ON: when the image is lost the video lifts off it and glides smoothly to the centre of the screen, " +
+             "so the viewer can put the card down and keep watching. Scanning the image again glides it back on.")]
     public bool keepPlayingWhenTargetLost = false;
+
+    [Tooltip("OFF (default): the video plays on the tracked image itself.\n\n" +
+             "ON: as soon as the image is recognised the video plays in the centre of the screen, facing the " +
+             "viewer, over the dimmed camera - it is never drawn on the image. It carries on when the image " +
+             "leaves the camera (this implies Keep Playing When Target Lost).")]
+    public bool showInScreenCentre = false;
+
+    [Tooltip("How much of the video's edge fades out into the camera view. 0 = hard rectangle, 0.12 = soft, blended edge.")]
+    [Range(0f, 0.3f)]
+    public float softEdge = 0.12f;
+
+    [Tooltip("Seconds the video takes to glide between the image and the centre of the screen.")]
+    [Range(0.2f, 2f)]
+    public float glideSeconds = 0.7f;
+
+    [Tooltip("How much of the screen the centred video may fill. 1 = edge to edge.")]
+    [Range(0.4f, 1f)]
+    public float centreScreenFill = 0.92f;
+
+    [Tooltip("How strongly the floating video reacts when the phone is moved. 0 = fixed to the screen. " +
+             "1 = it hangs in the room: turn the phone and it slides away, then eases back to the centre.\n\n" +
+             "Uses the phone's motion sensor. On iPhone the browser asks the viewer once to allow motion access.")]
+    [Range(0f, 1.5f)]
+    public float followPhoneMotion = 1f;
+
+    [Tooltip("Seconds the floating video takes to drift back to the centre after the phone is moved.")]
+    [Range(0.1f, 2f)]
+    public float recentreSeconds = 0.45f;
+
+    [Tooltip("Objects to keep hidden while the video is floating (the scan frame). Leave empty to " +
+             "auto-find objects named 'ScanArea'.")]
+    public GameObject[] hideWhileFloating;
 
     [Tooltip("Show a close (x) button on the full-screen view. Closing pauses the video and returns to scanning.")]
     public bool showCloseButton = true;
 
     [Tooltip("Colour behind the full-screen video. Opaque black hides the camera feed; lower the alpha to let it show through.")]
-    public Color detachedBackdrop = new Color(0f, 0f, 0f, 0.92f);
+    public Color detachedBackdrop = new Color(0f, 0f, 0f, 0.6f);
 
     [Tooltip("Optional: A GameObject (like a loading spinner or UI text) to display while the video is buffering.")]
     public GameObject loadingIndicator;
@@ -68,6 +100,7 @@ public class CDNARVideoController : MonoBehaviour
     // --- keep-playing-when-lost state ---
     private ARDetachedVideoView detachedView;
     private bool isDetached;
+    private bool returningFromDetached;                  // gliding back onto the image after a re-scan
     private int lastUnlockSerialAtPlay;
     private static CDNARVideoController detachedOwner;   // only one video may play detached at a time
     private static bool appQuitting;
@@ -139,6 +172,11 @@ public class CDNARVideoController : MonoBehaviour
         Application.quitting -= MarkQuitting;
         Application.quitting += MarkQuitting;
 
+        if ((keepPlayingWhenTargetLost || showInScreenCentre) && followPhoneMotion > 0f)
+        {
+            ARDetachedVideoView.StartMotionFeed();
+        }
+
         // Auto-prepare in the background IMMEDIATELY when the scene loads!
         videoPlayer.Prepare();
     }
@@ -146,8 +184,9 @@ public class CDNARVideoController : MonoBehaviour
     private void OnDestroy()
     {
         if (detachedOwner == this) detachedOwner = null;
-        if (detachedView != null) detachedView.Hide();
+        if (detachedView != null) detachedView.Hide(true);
         isDetached = false;
+        returningFromDetached = false;
 
         if (videoPlayer != null)
         {
@@ -176,6 +215,26 @@ public class CDNARVideoController : MonoBehaviour
 
     private void Update()
     {
+        // Gliding back onto the image: the floating view is still showing the video, so the real
+        // plane stays hidden until it lands (OnReturnedToCard).
+        if (returningFromDetached)
+        {
+            if (videoRenderer != null && videoRenderer.enabled) videoRenderer.enabled = false;
+            return;
+        }
+
+        // Centre mode: the video is never drawn on the card. Once it is really playing,
+        // hand it to the centre-screen view.
+        if (showInScreenCentre)
+        {
+            if (videoRenderer != null && videoRenderer.enabled) videoRenderer.enabled = false;
+            if (!isDetached && videoPlayer != null && videoPlayer.isPrepared && videoPlayer.isPlaying && videoPlayer.time >= 0.15d)
+            {
+                BeginDetachedPlayback();
+            }
+            return;
+        }
+
         // If Fast Load is on, we don't wait for frame counting
         if (fastLoadMode)
         {
@@ -267,21 +326,39 @@ public class CDNARVideoController : MonoBehaviour
 
         // Our own video kept playing while the image was away: drop the full-screen view and
         // carry on from the current time, back on the card.
+        // Centre mode and already on screen: the image was simply scanned again. Nothing to move.
+        if (showInScreenCentre && isDetached)
+        {
+            if (!videoPlayer.isPlaying) PlayVideoWithWebGLAutoplayFallback();
+            return;
+        }
+
         bool resumingFromDetached = isDetached;
         if (resumingFromDetached)
         {
-            EndDetachedPlayback(false);
+            // Glide back onto the image instead of snapping.
+            isDetached = false;
+            if (detachedView != null)
+            {
+                if (pendingAudioRestoreCoroutine != null)
+                {
+                    detachedView.StopCoroutine(pendingAudioRestoreCoroutine);
+                    pendingAudioRestoreCoroutine = null;
+                }
+                returningFromDetached = true;
+                detachedView.ReturnToCard(videoRenderer, OnReturnedToCard);
+            }
         }
 
         // Hide renderer instantly upon retrack to hide the white gap (only in stable mode)
         if (videoRenderer != null)
         {
-            videoRenderer.enabled = fastLoadMode; // If fast load is on, leave it enabled
+            videoRenderer.enabled = fastLoadMode && !showInScreenCentre && !returningFromDetached; // If fast load is on, leave it enabled
         }
         
         if (loadingIndicator != null)
         {
-            loadingIndicator.SetActive(true); // Show loading spinner
+            loadingIndicator.SetActive(!returningFromDetached); // Show loading spinner
         }
 
         if (overlayUI != null)
@@ -330,6 +407,9 @@ public class CDNARVideoController : MonoBehaviour
             BeginDetachedPlayback();
             return;
         }
+
+        // Lost again while gliding back, and not allowed to keep playing: drop the floating view.
+        if (returningFromDetached) EndDetachedPlayback(false);
 
         if (pendingAudioRestoreCoroutine != null)
         {
@@ -384,7 +464,7 @@ public class CDNARVideoController : MonoBehaviour
     /// Scene unloads, app quit, and the tracker's start-up deactivation must still pause.</summary>
     private bool ShouldKeepPlayingDetached()
     {
-        if (!keepPlayingWhenTargetLost || appQuitting) return false;
+        if (!(keepPlayingWhenTargetLost || showInScreenCentre) || appQuitting) return false;
         if (videoPlayer == null || !videoPlayer.isPrepared || !videoPlayer.isPlaying) return false;
         if (!gameObject.scene.isLoaded) return false;       // scene is being unloaded
         if (videoPlayer.time < 0.15d) return false;          // never really started (page-load deactivation)
@@ -407,16 +487,63 @@ public class CDNARVideoController : MonoBehaviour
         if (detachedView == null)
         {
             detachedView = videoPlayer.gameObject.AddComponent<ARDetachedVideoView>();
-            detachedView.Build(videoPlayer, showCloseButton, detachedBackdrop, () => EndDetachedPlayback(true));
+            detachedView.Build(videoPlayer, new ARDetachedVideoView.Options
+            {
+                showCloseButton = showCloseButton,
+                backdrop = detachedBackdrop,
+                softEdge = softEdge,
+                glideSeconds = glideSeconds,
+                screenFill = centreScreenFill,
+                motionFollow = followPhoneMotion,
+                recentreSeconds = recentreSeconds,
+                hideWhileFloating = ResolveHideWhileFloating(),
+            }, () => EndDetachedPlayback(true));
         }
 
         isDetached = true;
+        returningFromDetached = false;
         detachedOwner = this;
-        detachedView.Show();
+        // Start from where the video is on the image right now, then hide the real plane so
+        // only the gliding copy is visible.
+        detachedView.FlyToCentre(videoRenderer);
+        if (videoRenderer != null) videoRenderer.enabled = false;
 
         if (audioRestoreWasPending)
         {
             pendingAudioRestoreCoroutine = detachedView.StartCoroutine(RestoreAudioAfterPlaybackStarts(lastUnlockSerialAtPlay));
+        }
+    }
+
+    private GameObject[] ResolveHideWhileFloating()
+    {
+        if (hideWhileFloating != null && hideWhileFloating.Length > 0) return hideWhileFloating;
+
+        // Scenes made by the AR Setup wizard call the scan frame "ScanArea". It is inactive while
+        // the image is tracked, so the search has to include inactive objects.
+        var found = new System.Collections.Generic.List<GameObject>();
+        foreach (var tr in Resources.FindObjectsOfTypeAll<Transform>())
+        {
+            if (tr.name == "ScanArea" && tr.gameObject.scene.IsValid() && tr.gameObject.scene == gameObject.scene)
+            {
+                found.Add(tr.gameObject);
+            }
+        }
+        return found.ToArray();
+    }
+
+    /// <summary>The floating copy has landed back on the image: show the real video plane in the
+    /// same frame so there is no gap.</summary>
+    private void OnReturnedToCard()
+    {
+        returningFromDetached = false;
+        if (detachedOwner == this) detachedOwner = null;
+        if (!isActiveAndEnabled || videoRenderer == null || videoPlayer == null) return;
+
+        if (videoPlayer.isPlaying)
+        {
+            videoRenderer.enabled = true;
+            if (loadingIndicator != null) loadingIndicator.SetActive(false);
+            if (overlayUI != null) overlayUI.SetActive(true);
         }
     }
 
@@ -425,8 +552,9 @@ public class CDNARVideoController : MonoBehaviour
     public void EndDetachedPlayback(bool pauseVideo)
     {
         if (detachedOwner == this) detachedOwner = null;
-        if (!isDetached) return;
+        if (!isDetached && !returningFromDetached) return;
         isDetached = false;
+        returningFromDetached = false;
 
         if (detachedView != null)
         {
@@ -435,7 +563,8 @@ public class CDNARVideoController : MonoBehaviour
                 detachedView.StopCoroutine(pendingAudioRestoreCoroutine);
                 pendingAudioRestoreCoroutine = null;
             }
-            detachedView.Hide();
+            // If the image is not in view the viewer has to scan again, so the scan frame returns.
+            detachedView.Hide(false, !isActiveAndEnabled);
         }
 
         if (pauseVideo && videoPlayer != null)
@@ -528,6 +657,8 @@ public class CDNARVideoController : MonoBehaviour
 
     private void StartVisibilityRecoveryWatch()
     {
+        if (showInScreenCentre || returningFromDetached) return;   // the card renderer is hidden on purpose
+
         if (pendingVisibilityRecoveryCoroutine != null)
         {
             StopCoroutine(pendingVisibilityRecoveryCoroutine);
