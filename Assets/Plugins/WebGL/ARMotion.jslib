@@ -167,8 +167,17 @@ mergeInto(LibraryManager.library, {
       var video = document.getElementById('webcam-video');
       var step = function () {
         if (!f.on || gen !== f.gen) return;
-        f.lastTick = performance.now();
-        f.tick();
+        var t0 = performance.now();
+        f.lastTick = t0;
+        // Never let this decorative effect cost the experience: an error is swallowed (the
+        // loop carries on), and on a slow phone it measures every 2nd or 3rd camera frame.
+        f.frame = (f.frame || 0) + 1;
+        if (f.frame % (f.every || 1) === 0) {
+          try { f.tick(); } catch (e) { f.prev = null; f.errors = (f.errors || 0) + 1; }
+          var cost = performance.now() - t0;
+          f.costMs = f.costMs ? f.costMs * 0.9 + cost * 0.1 : cost;
+          f.every = f.costMs > 9 ? 3 : (f.costMs > 4.5 ? 2 : 1);
+        }
         f.schedule(gen);
       };
       if (!f.useTimer && video && typeof video.requestVideoFrameCallback === 'function') {

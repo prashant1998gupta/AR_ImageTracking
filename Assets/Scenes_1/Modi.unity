@@ -670,7 +670,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::CampaignSettings
   huntEnabled: 0
   campaignName: "Modi \u2014 Rionick Studios"
-  analyticsApiKey: 
+  analyticsApiKey: 004560b2c5e3cd68c2ea79d5e84dd859f27a6699fe78335574137122fa855be0
 --- !u!4 &1900000003
 Transform:
   m_ObjectHideFlags: 0
@@ -1624,10 +1624,15 @@ MonoBehaviour:
   centreScreenFill: 0.92
   ambientGlow: 0.25
   glowSpread: 4
+  motionSource: 1
   followPhoneMotion: 1
+  askMotionPermissionOnIPhone: 0
+  depthResponse: 1
   recentreSeconds: 0.25
+  motionSmoothing: 0.16
   hideWhileFloating: []
   showCloseButton: 1
+  closeButtonSprite: {fileID: 0}
   detachedBackdrop: {r: 0, g: 0, b: 0, a: 0.6}
   loadingIndicator: {fileID: 0}
   overlayUI: {fileID: 0}

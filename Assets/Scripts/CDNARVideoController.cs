@@ -135,6 +135,7 @@ public class CDNARVideoController : MonoBehaviour
     // --- keep-playing-when-lost state ---
     private ARDetachedVideoView detachedView;
     private bool isDetached;
+    private float returningSeconds;                      // how long the glide back has been running
     private bool returningFromDetached;                  // gliding back onto the image after a re-scan
     private int lastUnlockSerialAtPlay;
     private static CDNARVideoController detachedOwner;   // only one video may play detached at a time
@@ -255,8 +256,21 @@ public class CDNARVideoController : MonoBehaviour
         // plane stays hidden until it lands (OnReturnedToCard).
         if (returningFromDetached)
         {
-            if (videoRenderer != null && videoRenderer.enabled) videoRenderer.enabled = false;
-            return;
+            // Safety net: the glide must always finish. If the landing is never reported
+            // (view destroyed, scene change, a missed frame), finish it here so the video
+            // can never be left playing with its plane hidden.
+            returningSeconds += Time.unscaledDeltaTime;
+            if (returningSeconds > glideSeconds + 1.5f)
+            {
+                Debug.LogWarning("[CDNARVideoController] Return to card did not finish; forcing it.");
+                if (detachedView != null) detachedView.Hide(true, false);
+                OnReturnedToCard();
+            }
+            else
+            {
+                if (videoRenderer != null && videoRenderer.enabled) videoRenderer.enabled = false;
+                return;
+            }
         }
 
         // Centre mode: the video is never drawn on the card. Once it is really playing,
@@ -382,6 +396,7 @@ public class CDNARVideoController : MonoBehaviour
                     pendingAudioRestoreCoroutine = null;
                 }
                 returningFromDetached = true;
+                returningSeconds = 0f;
                 detachedView.ReturnToCard(videoRenderer, OnReturnedToCard);
             }
         }

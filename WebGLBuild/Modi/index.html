@@ -565,6 +565,7 @@
         <canvas id="video-canvas"></canvas>
     </div>
     <!-- AR Analytics Tracker -->
+    <script src="https://dashboard.rionick.com/tracker/ar-analytics.js" data-project="004560b2c5e3cd68c2ea79d5e84dd859f27a6699fe78335574137122fa855be0"></script>
     <script src="arcamera.js" type="text/javascript"></script>
     <script src="itracker.js" type="text/javascript"></script>
     <!-- ─── AR MEME HUNT (opt-in) ───────────────────────────────────────
@@ -579,40 +580,184 @@
     <script src="Build/Modi.loader.js"></script>
     <script>
             // ---------------------------------------------------------------------------------
-            // Rotation fix: keep the tracker alive when the phone is turned mid-session.
+            // AR Health: keeps tracking alive through rotation, resizes and stalls.
             //
-            // Every window "resize" makes the tracker stop (onStartResize) and, 150 ms later,
-            // start again (onFinishedResize) - but only if it was running when that resize began.
-            // Turning a phone fires several resizes in a row. The second one begins while the
-            // tracker is still stopped from the first, so it records "was not running" and
-            // overwrites the first one's note. Nothing restarts it, and the image is never
-            // recognised again until the page is reloaded.
+            // 1. Rotation / resize.  Every window "resize" makes the tracker stop (onStartResize)
+            //    and, 150 ms later, start again (onFinishedResize) - but only if it was running
+            //    when that resize began. Turning a phone fires several resizes in a row. The second
+            //    begins while the tracker is still stopped from the first, records "was not
+            //    running" and overwrites the first one's note, so nothing restarts it. The guard
+            //    remembers the tracker was running before the burst and restarts it once, after
+            //    the last resize. If a resize never reports back, a timer finishes it anyway.
             //
-            // The guard remembers that the tracker was running before the burst started, lets
-            // every overlapping resize finish, and restarts the tracker once, after the last one.
+            // 2. Self-healing.  Once a second it checks three things and repairs them:
+            //      - the tracker should be running but is not            -> start it
+            //      - the camera picture has paused or stopped advancing  -> resume it (or ask for
+            //        a tap, which iOS sometimes requires)
+            //      - the AR canvas was left invisible by a resize        -> show it
+            //
+            // 3. Diagnostics.  Add ?ardebug=1 to the page address to see a small live status
+            //    panel on the phone (tracker, camera, resizes, repairs) - no computer needed.
             // ---------------------------------------------------------------------------------
             function installTrackerResizeGuard(tracker) {
-                if (!tracker || tracker.__resizeGuard) return;
-                tracker.__resizeGuard = true;
-                var originalStart = tracker.onStartResize;
-                var originalFinish = tracker.onFinishedResize;
-                var openResizes = 0;          // resizes begun but not yet finished
-                var wasRunning = false;       // tracker was running before this burst of resizes
+                if (!tracker || tracker.__arHealth) return;
+                tracker.__arHealth = true;
+                var H = window.__arHealth = {
+                    openResizes: 0, resizes: 0, lastResizeAt: 0, wasRunning: false, inResizeStop: false,
+                    wantRunning: false, heals: 0, camHeals: 0, canvasHeals: 0, forcedFinishes: 0,
+                    updates: 0, lastUpdateAt: 0, updateErrors: 0, inUpdate: false,
+                    camTime: -1, camMovedAt: 0, events: []
+                };
+                var now = function () { return Date.now(); };
+                var note = function (text) {
+                    H.events.push(new Date().toTimeString().slice(0, 8) + ' ' + text);
+                    if (H.events.length > 6) H.events.shift();
+                    console.log('[AR-Health] ' + text);
+                    try {
+                        if (window.arAnalytics && window.arAnalytics.track) {
+                            window.arAnalytics.track('ar_health', { msg: String(text).slice(0, 80) });
+                        }
+                    } catch (e) {}
+                };
+                // ---- what the app wants: running or stopped (a stop made by a resize does not count) ----
+                var originalStartTracker = tracker.startTracker, originalStopTracker = tracker.stopTracker;
+                tracker.startTracker = function () {
+                    H.wantRunning = true;
+                    return originalStartTracker.apply(tracker, arguments);
+                };
+                tracker.stopTracker = function () {
+                    if (!H.inResizeStop) H.wantRunning = false;
+                    return originalStopTracker.apply(tracker, arguments);
+                };
+                if (tracker.isStarted) H.wantRunning = true;
+                var restart = function (why) {
+                    var ids = '';
+                    if (tracker.targetsInScene) tracker.targetsInScene.forEach(function (id) { if (id) ids += id + ','; });
+                    if (!tracker.TRACKER_NAME) return false;        // never started yet: nothing to restore
+                    try { tracker.startTracker(ids, tracker.TRACKER_NAME); } catch (e) { return false; }
+                    note('tracker restarted (' + why + ')');
+                    return true;
+                };
+                // ---- 1. rotation / resize guard ----
+                var originalStart = tracker.onStartResize, originalFinish = tracker.onFinishedResize;
+                var forceTimer = 0;
+                var finishBurst = function (forced) {
+                    H.openResizes = 0;
+                    if (forceTimer) { clearTimeout(forceTimer); forceTimer = 0; }
+                    var resume = H.wasRunning;
+                    H.wasRunning = false;
+                    tracker.shouldReset = false;
+                    if (resume && !tracker.isStarted) restart(forced ? 'resize never finished' : 'after resize');
+                };
                 tracker.onStartResize = function () {
-                    if (openResizes === 0) wasRunning = false;
-                    if (tracker.isStarted) wasRunning = true;
-                    openResizes++;
-                    originalStart.apply(tracker, arguments);
+                    if (H.openResizes === 0) H.wasRunning = false;
+                    if (tracker.isStarted) H.wasRunning = true;
+                    H.openResizes++; H.resizes++; H.lastResizeAt = now();
+                    H.inResizeStop = true;
+                    try { originalStart.apply(tracker, arguments); }
+                    finally {
+                        H.inResizeStop = false;
+                        // Whatever happens next, this burst gets finished.
+                        if (forceTimer) clearTimeout(forceTimer);
+                        forceTimer = setTimeout(function () {
+                            forceTimer = 0;
+                            if (H.openResizes > 0) { H.forcedFinishes++; finishBurst(true); }
+                        }, 1200);
+                    }
                 };
                 tracker.onFinishedResize = function () {
-                    openResizes = Math.max(0, openResizes - 1);
-                    if (openResizes > 0) return;              // a later resize is still in progress
-                    tracker.shouldReset = wasRunning;
-                    wasRunning = false;
-                    originalFinish.apply(tracker, arguments);
-                    tracker.shouldReset = false;
-                    if (tracker.isStarted) console.log("ImageTracker restarted after resize");
+                    H.openResizes = Math.max(0, H.openResizes - 1);
+                    if (H.openResizes > 0) return;                  // a later resize is still in progress
+                    finishBurst(false);
                 };
+                // ---- tracker heartbeat (errors are NOT swallowed: the AR Watchdog above still sees them) ----
+                if (typeof tracker.update === 'function') {
+                    var originalUpdate = tracker.update;
+                    tracker.update = function () {
+                        if (H.inUpdate) H.updateErrors++;           // the previous call never returned normally
+                        H.inUpdate = true;
+                        var r = originalUpdate.apply(tracker, arguments);
+                        H.inUpdate = false; H.updates++; H.lastUpdateAt = now();
+                        return r;
+                    };
+                }
+                // ---- 2. self-healing, once a second ----
+                var camNote = null;
+                var showCamNote = function (video) {
+                    if (camNote) return;
+                    camNote = document.createElement('div');
+                    camNote.textContent = 'Camera paused \u2014 tap to resume';
+                    camNote.style.cssText = 'position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));' +
+                        'transform:translateX(-50%);background:rgba(8,8,8,.9);color:#fff;border:1px solid rgba(255,255,255,.35);' +
+                        'border-radius:14px;padding:11px 20px;font:14px -apple-system,Roboto,sans-serif;z-index:2147483646;';
+                    camNote.onclick = function () {
+                        try { var p = video.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+                        hideCamNote();
+                    };
+                    (document.body || document.documentElement).appendChild(camNote);
+                };
+                var hideCamNote = function () {
+                    if (camNote && camNote.parentNode) camNote.parentNode.removeChild(camNote);
+                    camNote = null;
+                };
+                setInterval(function () {
+                    var t = now();
+                    var visible = document.visibilityState !== 'hidden';
+                    var quiet = H.openResizes === 0 && t - H.lastResizeAt > 1500;
+                    // tracker should be running but is not
+                    if (visible && quiet && H.wantRunning && !tracker.isStarted) {
+                        if (restart('was stopped')) H.heals++;
+                    }
+                    // camera picture
+                    var video = document.getElementById('webcam-video');
+                    var cameraWanted = visible && video && video.srcObject && !(window.arCamera && window.arCamera.cameraPaused);
+                    if (cameraWanted) {
+                        var ct = video.currentTime;
+                        if (ct !== H.camTime) { H.camTime = ct; H.camMovedAt = t; hideCamNote(); }
+                        var stalledFor = H.camMovedAt ? t - H.camMovedAt : 0;
+                        if (video.paused || stalledFor > 2500) {
+                            try { var p = video.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
+                            if (stalledFor > 2500 && stalledFor < 3600) { H.camHeals++; note('camera stalled, resuming'); }
+                        }
+                        if (stalledFor > 6000) showCamNote(video);   // iOS can insist on a tap
+                    } else {
+                        H.camMovedAt = t;                            // not expected to move: do not count as a stall
+                    }
+                    // canvas left invisible by a resize that never completed its fade-in
+                    if (visible && quiet && window.arCamera && t - H.lastResizeAt > 2500) {
+                        var uc = window.arCamera.unityCanvas, vc = window.arCamera.videoCanvas;
+                        if (uc && uc.style && uc.style.opacity !== '' && parseFloat(uc.style.opacity) < 0.99) {
+                            uc.style.opacity = 1; if (vc && vc.style) vc.style.opacity = 1;
+                            if (uc.parentElement && uc.parentElement.style.display === 'none') uc.parentElement.style.display = '';
+                            H.canvasHeals++; note('canvas was hidden, shown again');
+                        }
+                    }
+                }, 1000);
+                // ---- 3. on-phone diagnostics: add ?ardebug=1 to the address ----
+                if (/[?&]ardebug=1\b/.test(location.search)) {
+                    var panel = document.createElement('pre');
+                    panel.style.cssText = 'position:fixed;left:6px;top:calc(6px + env(safe-area-inset-top));margin:0;' +
+                        'background:rgba(0,0,0,.72);color:#9f9;font:10px/1.35 ui-monospace,Menlo,monospace;padding:6px 8px;' +
+                        'border-radius:8px;z-index:2147483645;pointer-events:none;max-width:72vw;white-space:pre-wrap;';
+                    (document.body || document.documentElement).appendChild(panel);
+                    var lastUpdates = 0, lastFrames = 0, frames = 0;
+                    var raf = function () { frames++; requestAnimationFrame(raf); };
+                    requestAnimationFrame(raf);
+                    setInterval(function () {
+                        var t = now(), video = document.getElementById('webcam-video');
+                        var flow = window.__arFlow;
+                        panel.textContent =
+                            'tracker   ' + (tracker.isStarted ? 'RUNNING' : 'STOPPED') + (H.wantRunning ? '' : ' (app asked stop)') + '\n' +
+                            'tracking  ' + (H.updates - lastUpdates) + ' checks/s, errors ' + H.updateErrors + '\n' +
+                            'page      ' + (frames - lastFrames) + ' fps\n' +
+                            'camera    ' + (video ? (video.paused ? 'PAUSED' : 'playing') + ', moved ' + ((t - H.camMovedAt) / 1000).toFixed(1) + 's ago' : 'none') + '\n' +
+                            'resizes   ' + H.resizes + ' (open ' + H.openResizes + ', forced ' + H.forcedFinishes + ')\n' +
+                            'repairs   tracker ' + H.heals + ', camera ' + H.camHeals + ', canvas ' + H.canvasHeals + '\n' +
+                            (flow ? 'motion    ' + (flow.on ? 'on' : 'off') + ', ' + (flow.costMs || 0).toFixed(1) + ' ms, every ' + (flow.every || 1) + ' frame(s)\n' : '') +
+                            H.events.join('\n');
+                        lastUpdates = H.updates; lastFrames = frames;
+                    }, 1000);
+                }
             }
             //END-RESIZE-GUARD
             var initialize = async() =>{
