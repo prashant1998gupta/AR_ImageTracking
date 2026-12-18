@@ -613,11 +613,53 @@
     <script src="hunt-overlay.js?v=26" type="text/javascript"></script>
     <script src="Build/{{{ LOADER_FILENAME }}}"></script>
     <script>
+            // ---------------------------------------------------------------------------------
+            // Rotation fix: keep the tracker alive when the phone is turned mid-session.
+            //
+            // Every window "resize" makes the tracker stop (onStartResize) and, 150 ms later,
+            // start again (onFinishedResize) - but only if it was running when that resize began.
+            // Turning a phone fires several resizes in a row. The second one begins while the
+            // tracker is still stopped from the first, so it records "was not running" and
+            // overwrites the first one's note. Nothing restarts it, and the image is never
+            // recognised again until the page is reloaded.
+            //
+            // The guard remembers that the tracker was running before the burst started, lets
+            // every overlapping resize finish, and restarts the tracker once, after the last one.
+            // ---------------------------------------------------------------------------------
+            function installTrackerResizeGuard(tracker) {
+                if (!tracker || tracker.__resizeGuard) return;
+                tracker.__resizeGuard = true;
+
+                var originalStart = tracker.onStartResize;
+                var originalFinish = tracker.onFinishedResize;
+                var openResizes = 0;          // resizes begun but not yet finished
+                var wasRunning = false;       // tracker was running before this burst of resizes
+
+                tracker.onStartResize = function () {
+                    if (openResizes === 0) wasRunning = false;
+                    if (tracker.isStarted) wasRunning = true;
+                    openResizes++;
+                    originalStart.apply(tracker, arguments);
+                };
+
+                tracker.onFinishedResize = function () {
+                    openResizes = Math.max(0, openResizes - 1);
+                    if (openResizes > 0) return;              // a later resize is still in progress
+                    tracker.shouldReset = wasRunning;
+                    wasRunning = false;
+                    originalFinish.apply(tracker, arguments);
+                    tracker.shouldReset = false;
+                    if (tracker.isStarted) console.log("ImageTracker restarted after resize");
+                };
+            }
+            //END-RESIZE-GUARD
+
             var initialize = async() =>{
                 var unityCanvas = document.querySelector("#unity-canvas");
                 var videoCanvas = document.querySelector("#video-canvas");
                 window.arCamera = new ARCamera(unityCanvas, videoCanvas);
                 window.iTracker = new ImageTracker(arCamera);
+                installTrackerResizeGuard(window.iTracker);
                 try{
                     await window.iTracker.initialize();
                     console.log("ImageTracker initialized!");

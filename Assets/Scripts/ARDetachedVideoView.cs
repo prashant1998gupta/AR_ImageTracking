@@ -165,6 +165,24 @@ public class ARDetachedVideoView : MonoBehaviour
     private float shownX, shownY, shownRoll, shownDepth;
     private float velX, velY, velRoll, velDepth;
     private Texture2D glassTex;
+    private RectTransform safeRect;
+    private Rect lastSafeArea;
+    private Vector2Int lastScreen;
+
+    // Re-done whenever the screen changes (the phone was turned), so the close button stays
+    // clear of the notch and browser bars in both orientations.
+    private void FitSafeArea()
+    {
+        if (safeRect == null) return;
+        Rect sa = Screen.safeArea;
+        var screen = new Vector2Int(Screen.width, Screen.height);
+        if (sa == lastSafeArea && screen == lastScreen) return;
+        lastSafeArea = sa; lastScreen = screen;
+        float sw = Mathf.Max(screen.x, 1), sh = Mathf.Max(screen.y, 1);
+        safeRect.anchorMin = new Vector2(sa.xMin / sw, sa.yMin / sh);
+        safeRect.anchorMax = new Vector2(sa.xMax / sw, sa.yMax / sh);
+        safeRect.offsetMin = safeRect.offsetMax = Vector2.zero;
+    }
     private Sprite glassSprite;
     private bool[] hidByUs;
 
@@ -246,11 +264,8 @@ public class ARDetachedVideoView : MonoBehaviour
 
             // Kept inside the phone's safe area (notch, rounded corners, browser bars).
             var safe = NewChild("SafeArea", closeCanvas.transform).GetComponent<RectTransform>();
-            Rect sa = Screen.safeArea;
-            float sw = Mathf.Max(Screen.width, 1), sh = Mathf.Max(Screen.height, 1);
-            safe.anchorMin = new Vector2(sa.xMin / sw, sa.yMin / sh);
-            safe.anchorMax = new Vector2(sa.xMax / sw, sa.yMax / sh);
-            safe.offsetMin = safe.offsetMax = Vector2.zero;
+            safeRect = safe;
+            FitSafeArea();
 
             var btnImg = NewChild("CloseButton", safe).AddComponent<Image>();
             btnImg.sprite = opt.closeSprite != null ? opt.closeSprite : GlassCloseSprite();
@@ -407,6 +422,7 @@ public class ARDetachedVideoView : MonoBehaviour
     private void LateUpdate()
     {
         if (!IsShowing) return;
+        FitSafeArea();
 
         float dt = Time.unscaledDeltaTime;
         blend = Mathf.MoveTowards(blend, blendTarget, dt / opt.glideSeconds);
