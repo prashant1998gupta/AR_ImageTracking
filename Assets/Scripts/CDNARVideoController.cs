@@ -56,15 +56,38 @@ public class CDNARVideoController : MonoBehaviour
     [Range(1.2f, 4f)]
     public float glowSpread = 2.4f;
 
+    [Tooltip("Where the floating video gets the phone's movement from.\n\n" +
+             "Camera Image (default): worked out from the camera picture. No permission question on any phone. " +
+             "Weaker in dark rooms or against plain walls.\n" +
+             "Phone Sensor: the motion sensor. Precise, but iPhone needs the option below.\n" +
+             "Off: the floating video stays fixed in the centre.")]
+    public ARDetachedVideoView.MotionSource motionSource = ARDetachedVideoView.MotionSource.CameraImage;
+
     [Tooltip("How strongly the floating video reacts when the phone is moved. 0 = fixed to the screen. " +
              "1 = it hangs in the room: turn the phone and it slides away, then eases back to the centre.\n\n" +
-             "Uses the phone's motion sensor. On iPhone the browser asks the viewer once to allow motion access.")]
+             "0 also switches the motion effect off.")]
     [Range(0f, 1.5f)]
     public float followPhoneMotion = 1f;
 
+    [Tooltip("Only used when Motion Source is Phone Sensor. iPhone only. iOS will not give a web page motion data until the viewer taps Allow on a system " +
+             "dialog (\"... Would Like to Access Motion and Orientation\"). A page cannot skip it.\n\n" +
+             "OFF (default): never show that dialog. On iPhone the floating video stays centred without " +
+             "reacting to phone movement.\nON: show the dialog on the viewer's first tap, to get the motion effect.")]
+    public bool askMotionPermissionOnIPhone = false;
+
+    [Tooltip("How strongly the floating video reacts when the phone is slid sideways, up/down, or pushed " +
+             "toward / pulled away from it (it comes closer or moves back). 0 = off.")]
+    [Range(0f, 3f)]
+    public float depthResponse = 1f;
+
     [Tooltip("Seconds the floating video takes to drift back to the centre after the phone is moved.")]
     [Range(0.1f, 2f)]
-    public float recentreSeconds = 0.45f;
+    public float recentreSeconds = 0.6f;
+
+    [Tooltip("Seconds of glide put on every movement of the floating video, so it never steps or trembles. " +
+             "Higher = silkier but lazier; lower = snappier but shows more hand shake.")]
+    [Range(0f, 0.5f)]
+    public float motionSmoothing = 0.16f;
 
     [Tooltip("Objects to keep hidden while the video is floating (the scan frame). Leave empty to " +
              "auto-find objects named 'ScanArea'.")]
@@ -72,6 +95,9 @@ public class CDNARVideoController : MonoBehaviour
 
     [Tooltip("Show a close (x) button on the full-screen view. Closing pauses the video and returns to scanning.")]
     public bool showCloseButton = true;
+
+    [Tooltip("Optional artwork for the close button. Leave empty for the built-in frosted-glass button.")]
+    public Sprite closeButtonSprite;
 
     [Tooltip("Colour behind the full-screen video. Opaque black hides the camera feed; lower the alpha to let it show through.")]
     public Color detachedBackdrop = new Color(0f, 0f, 0f, 0.6f);
@@ -181,9 +207,10 @@ public class CDNARVideoController : MonoBehaviour
         Application.quitting -= MarkQuitting;
         Application.quitting += MarkQuitting;
 
-        if ((keepPlayingWhenTargetLost || showInScreenCentre) && followPhoneMotion > 0f)
+        if ((keepPlayingWhenTargetLost || showInScreenCentre) && followPhoneMotion > 0f
+            && motionSource == ARDetachedVideoView.MotionSource.PhoneSensor)
         {
-            ARDetachedVideoView.StartMotionFeed();
+            ARDetachedVideoView.StartMotionFeed(askMotionPermissionOnIPhone);
         }
 
         // Auto-prepare in the background IMMEDIATELY when the scene loads!
@@ -503,8 +530,12 @@ public class CDNARVideoController : MonoBehaviour
                 softEdge = softEdge,
                 glideSeconds = glideSeconds,
                 screenFill = centreScreenFill,
-                motionFollow = followPhoneMotion,
+                motionSource = motionSource,
+                motionFollow = motionSource == ARDetachedVideoView.MotionSource.Off ? 0f : followPhoneMotion,
                 recentreSeconds = recentreSeconds,
+                motionSmoothing = motionSmoothing,
+                closeSprite = closeButtonSprite,
+                depthResponse = followPhoneMotion > 0f ? depthResponse : 0f,
                 hideWhileFloating = ResolveHideWhileFloating(),
                 glowStrength = ambientGlow,
                 glowSpread = glowSpread,

@@ -21,6 +21,16 @@ using UnityEngine.Video;
 /// </summary>
 public class ARDetachedVideoView : MonoBehaviour
 {
+    /// <summary>Where the floating video gets the phone's movement from.</summary>
+    public enum MotionSource
+    {
+        Off = 0,
+        /// <summary>Worked out from the camera picture. No permission question on any phone.</summary>
+        CameraImage = 1,
+        /// <summary>The phone's motion sensor. Precise, but iPhone shows a system "Allow motion" dialog.</summary>
+        PhoneSensor = 2,
+    }
+
     public struct Options
     {
         public bool showCloseButton;
@@ -28,27 +38,65 @@ public class ARDetachedVideoView : MonoBehaviour
         public float softEdge;          // 0..0.3, fraction of the short side that fades out
         public float glideSeconds;      // time to travel between the image and the centre
         public float screenFill;        // 0.3..1, how much of the screen the centred video may use
+        public MotionSource motionSource;
         public float motionFollow;      // 0 = fixed to the screen, 1 = hangs in space as the phone turns
         public float recentreSeconds;   // how quickly it drifts back to the centre after the phone moves
+        public float motionSmoothing;   // seconds of glide put on every movement, so nothing steps or jitters
+        public Sprite closeSprite;      // optional artwork for the close button; null = built-in glass button
+        public float depthResponse;     // 0 = none; how much it reacts to the phone sliding / pushing in and out
         public GameObject[] hideWhileFloating;   // scan frame etc. that must not show over the video
         public float glowStrength;      // 0 = no glow, 1 = strong halo of the video's own colours
         public float glowSpread;        // halo size as a multiple of the video's size
     }
 
 #if UNITY_WEBGL && !UNITY_EDITOR
-    [DllImport("__Internal")] private static extern void ARMotion_Start();
+    [DllImport("__Internal")] private static extern void ARMotion_Start(int askOnIOS);
     [DllImport("__Internal")] private static extern float ARMotion_Take(int axis);
+    [DllImport("__Internal")] private static extern void ARFlow_Init();
+    [DllImport("__Internal")] private static extern void ARFlow_SetActive(int on);
+    [DllImport("__Internal")] private static extern float ARFlow_Take(int index);
+    [DllImport("__Internal")] private static extern float ARFlow_Aspect();
 #endif
 
-    /// <summary>Start listening to the phone's motion sensor. Call early (scene start): on iOS the
-    /// permission question can only be asked from a tap, so it is hooked to the next one.</summary>
-    public static void StartMotionFeed()
+    // Camera-image motion only runs while the video is floating (it costs a little processing).
+    private bool flowRunning;
+
+    private void SetFlowRunning(bool on)
     {
+        if (opt.motionSource != MotionSource.CameraImage || opt.motionFollow <= 0f) on = false;
+        if (on == flowRunning) return;
+        flowRunning = on;
 #if UNITY_WEBGL && !UNITY_EDITOR
-        ARMotion_Start();
+        if (on) ARFlow_Init();
+        ARFlow_SetActive(on ? 1 : 0);
 #endif
     }
 
+    // Movement of the camera picture's content since the last frame:
+    // x = right, y = down (fractions of the picture height), z = clockwise turn (rad), w = zoom.
+    private static Vector4 TakeFlow(out float pictureAspect)
+    {
+#if UNITY_WEBGL && !UNITY_EDITOR
+        pictureAspect = ARFlow_Aspect();
+        return new Vector4(ARFlow_Take(0), ARFlow_Take(1), ARFlow_Take(2), ARFlow_Take(3));
+#else
+        pictureAspect = 0.75f;
+        return Vector4.zero;
+#endif
+    }
+
+    /// <summary>Start listening to the phone's motion sensor. Call early (scene start).
+    /// askOnIPhone: iPhone only gives motion after a system "Allow motion" dialog, which a web page
+    /// cannot skip. false = never show it (iPhone then has no motion effect); true = show it on the
+    /// viewer's first tap.</summary>
+    public static void StartMotionFeed(bool askOnIPhone)
+    {
+#if UNITY_WEBGL && !UNITY_EDITOR
+        ARMotion_Start(askOnIPhone ? 1 : 0);
+#endif
+    }
+
+    // Turn of the phone since the last frame (radians about screen right / up / out).
     private static Vector3 TakeMotion()
     {
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -57,6 +105,20 @@ public class ARDetachedVideoView : MonoBehaviour
         return Vector3.zero;
 #endif
     }
+
+    // Slide of the phone since the last frame (approx. metres right / up / toward the viewer).
+    private static Vector3 TakeSlide()
+    {
+#if UNITY_WEBGL && !UNITY_EDITOR
+        return new Vector3(ARMotion_Take(3), ARMotion_Take(4), ARMotion_Take(5));
+#else
+        return Vector3.zero;
+#endif
+    }
+
+    // The floating video is treated as hanging about this far from the phone when turning a
+    // sideways slide into an on-screen shift.
+    private const float AssumedViewDistanceMetres = 0.45f;
 
     private const float CanvasUnits = 1000f;   // the video canvas is CanvasUnits x CanvasUnits, scaled to size
 
@@ -95,7 +157,15 @@ public class ARDetachedVideoView : MonoBehaviour
 
     // How far the floating video currently hangs away from the centre (radians), because the
     // phone has just been turned. Always easing back to zero.
+    // drift* is where the movement says it should be; shown* is what is drawn, which glides
+    // after it on a critically damped spring. Measurements arrive in steps (one per camera
+    // frame) and carry a little noise; the spring turns that into one continuous movement.
     private float driftX, driftY, driftRoll;
+    private float driftDepth;           // + = pushed further away, - = pulled closer (fraction of distance)
+    private float shownX, shownY, shownRoll, shownDepth;
+    private float velX, velY, velRoll, velDepth;
+    private Texture2D glassTex;
+    private Sprite glassSprite;
     private bool[] hidByUs;
 
     /// <summary>True while the view is on screen in any state.</summary>
@@ -110,6 +180,8 @@ public class ARDetachedVideoView : MonoBehaviour
         opt.screenFill = Mathf.Clamp(opt.screenFill, 0.3f, 1f);
         opt.motionFollow = Mathf.Clamp(opt.motionFollow, 0f, 1.5f);
         opt.recentreSeconds = Mathf.Max(0.05f, opt.recentreSeconds);
+        opt.depthResponse = Mathf.Clamp(opt.depthResponse, 0f, 3f);
+        opt.motionSmoothing = Mathf.Clamp(opt.motionSmoothing, 0f, 1f);
         hidByUs = new bool[opt.hideWhileFloating != null ? opt.hideWhileFloating.Length : 0];
         onClose = closeRequested;
         if (root != null) return;
@@ -172,26 +244,34 @@ public class ARDetachedVideoView : MonoBehaviour
             scaler.matchWidthOrHeight = 0.5f;
             closeGroup = closeCanvas.AddComponent<CanvasGroup>();
 
-            var btnImg = NewChild("CloseButton", closeCanvas.transform).AddComponent<Image>();
-            btnImg.color = new Color(1f, 1f, 1f, 0.18f);
+            // Kept inside the phone's safe area (notch, rounded corners, browser bars).
+            var safe = NewChild("SafeArea", closeCanvas.transform).GetComponent<RectTransform>();
+            Rect sa = Screen.safeArea;
+            float sw = Mathf.Max(Screen.width, 1), sh = Mathf.Max(Screen.height, 1);
+            safe.anchorMin = new Vector2(sa.xMin / sw, sa.yMin / sh);
+            safe.anchorMax = new Vector2(sa.xMax / sw, sa.yMax / sh);
+            safe.offsetMin = safe.offsetMax = Vector2.zero;
+
+            var btnImg = NewChild("CloseButton", safe).AddComponent<Image>();
+            btnImg.sprite = opt.closeSprite != null ? opt.closeSprite : GlassCloseSprite();
+            btnImg.preserveAspect = true;
+            btnImg.color = Color.white;
             var rt = btnImg.rectTransform;
             rt.anchorMin = rt.anchorMax = rt.pivot = new Vector2(1f, 1f);
-            rt.sizeDelta = new Vector2(120, 120);
-            rt.anchoredPosition = new Vector2(-36, -56);
+            rt.sizeDelta = new Vector2(112, 112);
+            rt.anchoredPosition = new Vector2(-40, -48);
 
             var btn = btnImg.gameObject.AddComponent<Button>();
             btn.targetGraphic = btnImg;
+            btn.transition = Selectable.Transition.ColorTint;
+            var cb = btn.colors;
+            cb.normalColor = Color.white;
+            cb.highlightedColor = Color.white;
+            cb.pressedColor = new Color(0.78f, 0.84f, 0.92f, 1f);
+            cb.selectedColor = Color.white;
+            cb.fadeDuration = 0.08f;
+            btn.colors = cb;
             btn.onClick.AddListener(() => onClose?.Invoke());
-
-            var label = NewChild("X", btnImg.transform).AddComponent<Text>();
-            label.text = "\u00D7";
-            label.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            label.fontSize = 96;
-            label.alignment = TextAnchor.MiddleCenter;
-            label.color = Color.white;
-            label.raycastTarget = false;
-            Stretch(label.rectTransform);
-            label.rectTransform.offsetMin = new Vector2(0, 10);
         }
 
         root.SetActive(false);
@@ -221,13 +301,17 @@ public class ARDetachedVideoView : MonoBehaviour
         if (!wasShowing)
         {
             blend = 0f;
-            driftX = driftY = driftRoll = 0f;
+            driftX = driftY = driftRoll = driftDepth = 0f;
+            shownX = shownY = shownRoll = shownDepth = 0f;
+            velX = velY = velRoll = velDepth = 0f;
             TakeMotion();               // throw away whatever built up while we were not showing
+            TakeSlide();
         }
         blendTarget = 1f;
         closing = false;
         fade = 1f;
         root.SetActive(true);
+        SetFlowRunning(true);
         Apply();
     }
 
@@ -239,6 +323,7 @@ public class ARDetachedVideoView : MonoBehaviour
         onReturned = arrived;
         blendTarget = 0f;
         closing = false;
+        SetFlowRunning(false);          // the tracker has the image again and drives the motion
     }
 
     /// <summary>Close button / another target took over: fade away where it is.
@@ -250,6 +335,7 @@ public class ARDetachedVideoView : MonoBehaviour
         followRenderer = null;
         onReturned = null;
         ReleaseHidden(restoreHidden);
+        SetFlowRunning(false);
         if (immediate || !IsShowing) { root.SetActive(false); closing = false; return; }
         closing = true;
     }
@@ -283,8 +369,11 @@ public class ARDetachedVideoView : MonoBehaviour
 
     private void OnDestroy()
     {
+        SetFlowRunning(false);
         if (root != null) Destroy(root);
         if (glowRT != null) { glowRT.Release(); Destroy(glowRT); }
+        if (glassSprite != null) Destroy(glassSprite);
+        if (glassTex != null) Destroy(glassTex);
     }
 
     // Shrink the current video frame down to 8x8 in halving steps (each step averages its
@@ -332,16 +421,51 @@ public class ARDetachedVideoView : MonoBehaviour
 
         // Phone motion: when the phone turns, the video stays where it was in the room for a
         // moment (so it slides across the screen), then eases back to the centre.
-        Vector3 turn = TakeMotion();
         bool floating = blendTarget > 0f && !closing;
-        if (floating && opt.motionFollow > 0f)
+        bool useSensor = opt.motionSource == MotionSource.PhoneSensor;
+
+        if (flowRunning) ApplyCameraFlow(dt, floating);
+
+        Vector3 turn = useSensor ? TakeMotion() : Vector3.zero;
+        if (floating && useSensor && opt.motionFollow > 0f)
         {
             driftX    += turn.y * opt.motionFollow;     // phone turns left  -> video slides right
             driftY    -= turn.x * opt.motionFollow;     // phone tips up     -> video slides down
             driftRoll -= turn.z * opt.motionFollow;     // phone rolls       -> video stays level
         }
+        // Sliding the phone sideways / up / down shifts the video the other way; pushing the
+        // phone in brings the video closer, pulling back sends it away.
+        Vector3 slide = useSensor ? TakeSlide() : Vector3.zero;
+        if (floating && useSensor && opt.depthResponse > 0f)
+        {
+            float g = opt.depthResponse / AssumedViewDistanceMetres;
+            driftX     -= slide.x * g;
+            driftY     -= slide.y * g;
+            driftDepth += slide.z * g;
+        }
+
         float keep = Mathf.Exp(-dt / opt.recentreSeconds);
-        driftX *= keep; driftY *= keep; driftRoll *= keep;
+        driftX *= keep; driftY *= keep; driftRoll *= keep; driftDepth *= keep;
+
+        // Never let the target run far outside what can be shown, or it would "stick" at the
+        // edge until the surplus has drained away.
+        driftX = Mathf.Clamp(driftX, -1.2f, 1.2f);
+        driftY = Mathf.Clamp(driftY, -1.2f, 1.2f);
+        driftRoll = Mathf.Clamp(driftRoll, -0.8f, 0.8f);
+        driftDepth = Mathf.Clamp(driftDepth, -0.6f, 0.9f);
+
+        float st = opt.motionSmoothing;
+        if (st <= 0.001f)
+        {
+            shownX = driftX; shownY = driftY; shownRoll = driftRoll; shownDepth = driftDepth;
+        }
+        else
+        {
+            shownX     = Mathf.SmoothDamp(shownX,     driftX,     ref velX,     st, Mathf.Infinity, dt);
+            shownY     = Mathf.SmoothDamp(shownY,     driftY,     ref velY,     st, Mathf.Infinity, dt);
+            shownRoll  = Mathf.SmoothDamp(shownRoll,  driftRoll,  ref velRoll,  st, Mathf.Infinity, dt);
+            shownDepth = Mathf.SmoothDamp(shownDepth, driftDepth, ref velDepth, st, Mathf.Infinity, dt);
+        }
 
         if (floating) KeepHidden();
         Apply();
@@ -356,6 +480,31 @@ public class ARDetachedVideoView : MonoBehaviour
             root.SetActive(false);
             done?.Invoke();
         }
+    }
+
+    // The room seen by the camera moved this much; the floating video moves with it, as if it
+    // were standing in that room. (It then eases back to the centre like any other drift.)
+    private void ApplyCameraFlow(float dt, bool floating)
+    {
+        float pictureAspect;
+        Vector4 now = TakeFlow(out pictureAspect);
+        if (!floating || cam == null) return;
+
+        // Picture shift -> viewing angle. The camera picture is fitted to cover the screen, so
+        // whichever of its sides matches the screen spans the corresponding field of view.
+        float vfov = cam.fieldOfView * Mathf.Deg2Rad;
+        float radPerHeight = vfov;
+        if (pictureAspect < cam.aspect)
+        {
+            float hfov = 2f * Mathf.Atan(Mathf.Tan(vfov * 0.5f) * cam.aspect);
+            radPerHeight = hfov / Mathf.Max(pictureAspect, 0.1f);
+        }
+
+        float f = opt.motionFollow;
+        driftX    += now.x * radPerHeight * f;      // room slid right on screen -> so does the video
+        driftY    -= now.y * radPerHeight * f;      // room slid down on screen  -> so does the video
+        driftRoll -= now.z * f;                     // room turned clockwise     -> so does the video
+        driftDepth -= now.w * opt.depthResponse;    // room got bigger (phone moved in) -> video comes closer
     }
 
     private void Apply()
@@ -444,11 +593,16 @@ public class ARDetachedVideoView : MonoBehaviour
         // Phone-motion drift: keep it inside the view, however hard the phone is swung.
         float halfV = fov * 0.5f * Mathf.Deg2Rad;
         float halfH = Mathf.Atan(Mathf.Tan(halfV) * aspect);
-        float ax = Mathf.Clamp(driftX, -halfH * 0.8f, halfH * 0.8f);
-        float ay = Mathf.Clamp(driftY, -halfV * 0.8f, halfV * 0.8f);
-        float roll = Mathf.Clamp(driftRoll, -0.5f, 0.5f);
+        // Soft limits: it slows as it nears the edge of the view instead of hitting a wall.
+        float ax = SoftLimit(shownX, halfH * 0.8f);
+        float ay = SoftLimit(shownY, halfV * 0.8f);
+        float roll = SoftLimit(shownRoll, 0.5f);
 
         // Same orientation a panel hanging in the room would have from the turned phone.
+        // Depth: the size above is worked out for the resting distance, so moving the panel
+        // nearer or further really does make it look bigger or smaller.
+        d *= 1f + (shownDepth < 0f ? SoftLimit(shownDepth, 0.35f) : SoftLimit(shownDepth, 0.6f));
+
         pose = new Pose(
             new Vector3(d * Mathf.Tan(ax), d * Mathf.Tan(ay), d),
             Quaternion.Euler(-ay * Mathf.Rad2Deg, ax * Mathf.Rad2Deg, roll * Mathf.Rad2Deg));
@@ -499,6 +653,73 @@ public class ARDetachedVideoView : MonoBehaviour
     }
 
     // ------------------------------------------------------------------ helpers
+
+    // Close to linear for small values, levelling off smoothly at +/- limit.
+    private static float SoftLimit(float v, float limit)
+    {
+        if (limit <= 1e-5f) return 0f;
+        float x = v / limit;
+        return limit * x / Mathf.Sqrt(1f + x * x);
+    }
+
+    // The close button, drawn to match the project's frosted-glass UI (see UI/New UI/Back Button):
+    // a soft translucent disc with a light rim and a white cross. Made once, in code, so no
+    // artwork has to be shipped or assigned.
+    private Sprite GlassCloseSprite()
+    {
+        if (glassSprite != null) return glassSprite;
+        const int N = 192;
+        glassTex = new Texture2D(N, N, TextureFormat.RGBA32, false) { name = "DetachedVideoClose" };
+        glassTex.wrapMode = TextureWrapMode.Clamp;
+        glassTex.filterMode = FilterMode.Bilinear;
+        var px = new Color32[N * N];
+        float half = N * 0.5f, aa = 1.5f / half;                 // edge softness, in disc radii
+        Color fill = new Color(0.93f, 0.96f, 1f), rim = new Color(0.86f, 0.93f, 1f);
+
+        for (int y = 0; y < N; y++)
+        for (int x = 0; x < N; x++)
+        {
+            float u = (x + 0.5f - half) / half, v = (y + 0.5f - half) / half;
+            float r = Mathf.Sqrt(u * u + v * v);
+
+            // outer glow, fading away from the rim
+            float glow = Mathf.Clamp01((1f - r) / 0.16f);
+            float a = r > 0.84f ? 0.20f * glow * glow : 0f;
+            Color c = rim;
+
+            // glass body: a little denser toward the edge, like the other buttons
+            float body = Mathf.Clamp01((0.84f - r) / aa);
+            if (body > 0f)
+            {
+                float ba = (0.11f + 0.13f * r * r) * body;
+                c = Color.Lerp(c, fill, body); a = Mathf.Max(a, ba);
+            }
+
+            // rim highlight
+            float ring = Mathf.Clamp01(1f - Mathf.Abs(r - 0.835f) / 0.028f);
+            if (ring > 0f) { c = Color.Lerp(c, Color.white, ring * 0.6f); a = Mathf.Max(a, 0.78f * ring); }
+
+            // the cross: two rounded bars
+            float d1 = DistToSegment(u, v, -0.25f, -0.25f, 0.25f, 0.25f);
+            float d2 = DistToSegment(u, v, -0.25f, 0.25f, 0.25f, -0.25f);
+            float cross = Mathf.Clamp01((0.078f - Mathf.Min(d1, d2)) / aa);
+            if (cross > 0f) { c = Color.Lerp(c, new Color(0.88f, 0.88f, 0.88f), cross); a = Mathf.Lerp(a, 0.97f, cross); }
+
+            px[y * N + x] = new Color(c.r, c.g, c.b, a);
+        }
+        glassTex.SetPixels32(px);
+        glassTex.Apply(false, true);
+        glassSprite = Sprite.Create(glassTex, new Rect(0, 0, N, N), new Vector2(0.5f, 0.5f), 100f);
+        return glassSprite;
+    }
+
+    private static float DistToSegment(float px, float py, float ax, float ay, float bx, float by)
+    {
+        float vx = bx - ax, vy = by - ay, wx = px - ax, wy = py - ay;
+        float t = Mathf.Clamp01((wx * vx + wy * vy) / (vx * vx + vy * vy));
+        float dx = wx - vx * t, dy = wy - vy * t;
+        return Mathf.Sqrt(dx * dx + dy * dy);
+    }
 
     // Smooth start and a long, soft landing.
     private static float Ease(float t)
