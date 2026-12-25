@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0a0a0b">
+<title>{{TITLE}}</title>
+<link rel="icon" href="data:,">
+<link rel="preload" href="{{POSTER}}" as="image" crossorigin="anonymous">
+<style>
+:root{--a:{{ACCENT}};--sb:env(safe-area-inset-bottom,0px);--st:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;background:#0a0a0b;color:#fff;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
+#gl{position:fixed;inset:0;width:100%;height:100%;opacity:0;transition:opacity .5s}
+.live #gl{opacity:1}
+#cam,.src{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
+button,a{font:inherit;color:inherit;text-decoration:none;border:0;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:3px solid #fff;outline-offset:3px}
+
+#intro{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:calc(28px + var(--st)) 24px calc(32px + var(--sb));background:radial-gradient(90% 55% at 50% 38%,color-mix(in srgb,var(--a) 26%,#0a0a0b),#0a0a0b);transition:opacity .45s,visibility .45s}
+.live #intro{opacity:0;visibility:hidden}
+.brand{display:flex;align-items:center;font-weight:800;font-size:19px;letter-spacing:.05em}
+.brand b{background:var(--a);padding:3px 7px;margin-right:5px;font-weight:900}
+.card{position:relative;max-width:min(62vw,300px);transform:perspective(900px) rotateX(8deg) rotateY(-9deg);animation:sway 7s ease-in-out infinite}
+.card img{display:block;width:100%;max-height:44vh;object-fit:contain;border-radius:6px;box-shadow:0 30px 60px #000b}
+.card i{position:absolute;inset:0;border-radius:6px;overflow:hidden}
+.card i::after{content:"";position:absolute;left:0;right:0;height:38%;background:linear-gradient(#fff0,#ffffff38);border-bottom:2px solid #fffc;animation:sweep 2.8s ease-in-out infinite}
+@keyframes sway{50%{transform:perspective(900px) rotateX(3deg) rotateY(9deg)}}
+@keyframes sweep{0%{transform:translateY(-110%)}70%,100%{transform:translateY(270%)}}
+.say{text-align:center;width:100%;max-width:420px}
+h1{font-size:26px;line-height:1.15;margin:0 0 8px;font-weight:750;letter-spacing:-.01em;text-wrap:balance}
+.say p{margin:0 0 22px;color:#ffffffb8}
+.go{width:100%;min-height:56px;border-radius:16px;background:var(--a);font-weight:700;font-size:18px;transition:transform .12s,opacity .2s}
+.go:active{transform:scale(.98)}.go:disabled{opacity:.55}
+.small{display:block;margin-top:14px;font-size:13px;color:#ffffff8c}
+
+#hint{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;opacity:0;transition:opacity .3s;pointer-events:none}
+.scanning #hint{opacity:1}
+.frame{position:relative;width:min(66vw,calc(52vh * var(--r)));aspect-ratio:var(--r)}
+.frame img{width:100%;height:100%;opacity:.2;border-radius:10px}
+.frame s{position:absolute;width:34px;height:34px;border:0 solid #fff;filter:drop-shadow(0 0 6px #0008);animation:pulse 1.8s ease-in-out infinite}
+.frame s:nth-of-type(1){left:-10px;top:-10px;border-width:4px 0 0 4px;border-top-left-radius:14px}
+.frame s:nth-of-type(2){right:-10px;top:-10px;border-width:4px 4px 0 0;border-top-right-radius:14px}
+.frame s:nth-of-type(3){left:-10px;bottom:-10px;border-width:0 0 4px 4px;border-bottom-left-radius:14px}
+.frame s:nth-of-type(4){right:-10px;bottom:-10px;border-width:0 4px 4px 0;border-bottom-right-radius:14px}
+@keyframes pulse{50%{opacity:.45}}
+#hint span{background:#000a;padding:10px 18px;border-radius:99px;font-weight:600;text-align:center;max-width:86vw}
+
+.round{position:fixed;top:calc(16px + var(--st));width:48px;height:48px;border-radius:50%;padding:0;background:#ffffff24;border:1px solid #ffffff66;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);display:none;align-items:center;justify-content:center}
+.round svg{width:22px;height:22px;fill:none;stroke:#fff;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+#x{right:16px}#snd{left:16px}
+.floating #x,.live #snd{display:flex}
+#snd .off,.muted #snd .on{display:none}.muted #snd .off{display:inline}
+#cta{position:fixed;left:50%;bottom:calc(26px + var(--sb));transform:translate(-50%,30px);opacity:0;pointer-events:none;background:#fff;color:#0a0a0b;font-weight:700;padding:15px 28px;border-radius:99px;max-width:86vw;text-align:center;box-shadow:0 10px 34px #0008;transition:opacity .35s .3s,transform .35s .3s}
+.hascta #cta{opacity:1;transform:translate(-50%,0);pointer-events:auto}
+#toast{position:fixed;left:50%;bottom:calc(96px + var(--sb));transform:translateX(-50%);background:#000c;padding:11px 18px;border-radius:12px;opacity:0;transition:opacity .25s;pointer-events:none;max-width:86vw;text-align:center}
+.toasting #toast{opacity:1}
+#msg{position:fixed;inset:0;background:#0a0a0b;display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:32px}
+.error #msg{display:flex}#msg h1{max-width:340px}#msg p{max-width:340px;color:#ffffffb8;margin:0 0 26px}#msg .go{max-width:300px}
+#dbg{position:fixed;left:8px;top:calc(74px + var(--st));margin:0;background:#000b;color:#9f9;font:11px/1.4 ui-monospace,Menlo,monospace;padding:7px 9px;border-radius:8px;pointer-events:none;white-space:pre-wrap;max-width:80vw}
+@media (max-height:520px){#intro{flex-direction:row;gap:28px;justify-content:center}.brand{position:absolute;left:24px;top:18px}.card{max-width:34vw}.card img{max-height:70vh}.say{text-align:left}}
+@media (prefers-reduced-motion:reduce){.card,.card i::after,.frame s{animation:none}}
+</style>
+</head>
+<body style="--r:{{RATIO}}">
+<video id="cam" playsinline webkit-playsinline muted></video>
+<canvas id="gl"></canvas>
+
+<div id="intro">
+  <div class="brand">{{BRAND}}</div>
+  <div class="card"><img src="{{POSTER}}" crossorigin="anonymous" alt="The picture to scan"><i></i></div>
+  <div class="say">
+    <h1>{{HEADLINE}}</h1>
+    <p>{{INTRO}}</p>
+    <button class="go" id="go" disabled><span id="goT">Loading</span></button>
+    <span class="small">Uses your camera. Nothing is recorded.</span>
+  </div>
+</div>
+
+<div id="hint"><div class="frame"><img src="{{POSTER}}" crossorigin="anonymous" alt=""><s></s><s></s><s></s><s></s></div><span>{{HINT}}</span></div>
+
+<button class="round" id="snd" aria-label="Turn sound off"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path class="on" d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/><path class="off" d="m16 9.5 5 5m0-5-5 5"/></svg></button>
+<button class="round" id="x" aria-label="Close the video"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+<a id="cta" href="#"></a>
+<div id="toast" role="status"></div>
+<div id="msg" role="alert"><h1 id="msgT"></h1><p id="msgB"></p><button class="go" id="retry">Try again</button></div>
+<pre id="dbg" hidden></pre>
+
+<script>window.AR_CONFIG={{CONFIG}};</script>
+{{ANALYTICS}}
+<script src="ar-safety.js?v={{VERSION}}"></script>
+<script src="arlite.js?v={{VERSION}}"></script>
+</body>
+</html>

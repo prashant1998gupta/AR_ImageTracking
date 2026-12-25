@@ -47,6 +47,8 @@ public class ARDetachedVideoView : MonoBehaviour
         public GameObject[] hideWhileFloating;   // scan frame etc. that must not show over the video
         public float glowStrength;      // 0 = no glow, 1 = strong halo of the video's own colours
         public float glowSpread;        // halo size as a multiple of the video's size
+        public Material videoMaterial;  // for see-through video: removes the screen / applies the mask; null = plain video
+        public Vector2 pictureShare;    // part of the video file that is picture: (0.5,1) when a mask sits beside it; (0,0) = all
     }
 
 #if UNITY_WEBGL && !UNITY_EDITOR
@@ -246,6 +248,7 @@ public class ARDetachedVideoView : MonoBehaviour
 
         videoImage = NewChild("Frame", maskGo.transform).AddComponent<RawImage>();
         videoImage.raycastTarget = false;
+        if (opt.videoMaterial != null) videoImage.material = opt.videoMaterial;
         Stretch(videoImage.rectTransform);
 
         // --- close button, always flat on the screen ---
@@ -598,7 +601,8 @@ public class ARDetachedVideoView : MonoBehaviour
         float viewH = 2f * d * Mathf.Tan(fov * 0.5f * Mathf.Deg2Rad);
         float viewW = viewH * aspect;
 
-        float videoAspect = (tex != null && tex.height > 0) ? (float)tex.width / tex.height
+        Vector2 share = opt.pictureShare.x > 0f && opt.pictureShare.y > 0f ? opt.pictureShare : Vector2.one;
+        float videoAspect = (tex != null && tex.height > 0) ? (tex.width * share.x) / (tex.height * share.y)
                           : (cardSize.y > 1e-5f ? cardSize.x / cardSize.y : 16f / 9f);
 
         float maxW = viewW * opt.screenFill;

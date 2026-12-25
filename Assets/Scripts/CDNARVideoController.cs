@@ -11,8 +11,30 @@ public class CDNARVideoController : MonoBehaviour
     [DllImport("__Internal")] private static extern void SetWebGLCurrentTargetKey(string targetKey);
 #endif
 
-    [Tooltip("Optional: URL of the CDN-hosted video (e.g., .mp4 or .webm). Can also be assigned directly in the VideoPlayer component.")]
+    [Tooltip("Optional: URL of the CDN-hosted .mp4 video. Can also be assigned directly in the VideoPlayer component.\n\n" +
+             "videos/name.mp4 = a video made by the Super Editor (ARVideos folder); it is shipped with the build.")]
     public string cdnVideoUrl;
+
+    public enum VideoFormat
+    {
+        /// <summary>Decide from the material: existing green-screen materials keep working, everything else is a normal video.</summary>
+        Auto,
+        Normal,
+        /// <summary>Green or blue background that is removed while playing.</summary>
+        GreenScreen,
+        /// <summary>See-through video: colour on the left half, black-and-white mask on the right half.</summary>
+        TransparentSideBySide,
+        /// <summary>See-through video: colour in the top half, black-and-white mask in the bottom half.</summary>
+        TransparentStacked,
+    }
+
+    [Tooltip("What kind of file this is. Auto = green screen if the material uses the chroma key shader, otherwise a normal video.\n\n" +
+             "The two Transparent choices are colour + mask MP4s made by Tools > ARRISE > Super Editor. They play see-through on every " +
+             "phone, which WebM with transparency does not.")]
+    public VideoFormat videoFormat = VideoFormat.Auto;
+
+    [Tooltip("Green screen only: how eagerly shadowed or uneven screen is removed. Lower it if parts of the subject turn see-through.")]
+    [Range(0f, 1f)] public float screenRemoval = 0.5f;
 
     [Tooltip("Optional override for the sound prompt key used on WebGL/iOS. Leave empty to derive it from the parent target object.")]
     public string webGLSoundTargetKey;
@@ -119,6 +141,8 @@ public class CDNARVideoController : MonoBehaviour
     private bool hasFinished = false;
 
     private Renderer videoRenderer;
+    private Material floatingMaterial;                   // see-through video in the centre-screen view; null = plain video
+    private Vector2 pictureShare = Vector2.one;          // part of the video file that is picture (half, next to a mask)
     private double lastRecordedTimeForCheck = -1;
     private int movingFrames = 0;
     private AudioSource targetAudioSource;
@@ -167,6 +191,8 @@ public class CDNARVideoController : MonoBehaviour
             videoRenderer = configuredTargetRenderer;
         }
         
+        SetUpSeeThroughVideo();
+
         // --- PERSISTENT PLAYER TRICK ---
         // By detaching the video player onto a permanent object, we keep the WebGL buffer fully alive
         // even when the AR image tracker disables this GameObject.
@@ -177,7 +203,7 @@ public class CDNARVideoController : MonoBehaviour
         
         // Clone essential properties
         if (!string.IsNullOrEmpty(cdnVideoUrl))
-            videoPlayer.url = cdnVideoUrl;
+            videoPlayer.url = ResolveVideoUrl(cdnVideoUrl);
         else
             videoPlayer.url = originalVP.url;
             
@@ -216,6 +242,82 @@ public class CDNARVideoController : MonoBehaviour
 
         // Auto-prepare in the background IMMEDIATELY when the scene loads!
         videoPlayer.Prepare();
+    }
+
+    /// <summary>"videos/name.mp4" lies next to the page in a build, and in the project's ARVideos folder while editing.</summary>
+    private static string ResolveVideoUrl(string url)
+    {
+        if (string.IsNullOrEmpty(url) || url.Contains("://")) return url;
+#if UNITY_EDITOR
+        string project = System.IO.Path.GetDirectoryName(Application.dataPath);
+        return "file://" + System.IO.Path.Combine(project, "ARVideos", System.IO.Path.GetFileName(url)).Replace('\\', '/');
+#else
+        string page = Application.absoluteURL;
+        int end = page.IndexOfAny(new[] { '?', '#' });
+        if (end >= 0) page = page.Substring(0, end);
+        return page.Substring(0, page.LastIndexOf('/') + 1) + url;
+#endif
+    }
+
+    /// <summary>
+    /// Green screen and transparent videos: use the same background removal on the printed image and
+    /// in the centre-screen view, with soft edges and the right transparency for the camera feed
+    /// that lies behind the Unity canvas.
+    /// </summary>
+    private void SetUpSeeThroughVideo()
+    {
+        Material old = videoRenderer != null ? videoRenderer.sharedMaterial : null;
+        string shaderName = old != null && old.shader != null ? old.shader.name : "";
+        Color screen = old != null && old.HasProperty("_MaskCol") ? old.GetColor("_MaskCol") : Color.green;
+
+        VideoFormat format = videoFormat;
+        if (format == VideoFormat.Auto)
+        {
+            format = VideoFormat.Normal;
+            if (shaderName == "Imagine/ChromaKeyCutout") format = VideoFormat.GreenScreen;
+            else if (shaderName == "ARRISE/Video Card")
+            {
+                int saved = Mathf.RoundToInt(old.GetFloat("_Mode"));
+                format = saved == 1 ? VideoFormat.GreenScreen : saved == 2 ? VideoFormat.TransparentSideBySide
+                       : saved == 3 ? VideoFormat.TransparentStacked : VideoFormat.Normal;
+            }
+        }
+        if (format == VideoFormat.Normal) return;
+
+        Shader card = Resources.Load<Shader>("ARVideo/ARVideoCard"), ui = Resources.Load<Shader>("ARVideo/ARVideoUI");
+        if (card == null || ui == null || !card.isSupported || !ui.isSupported)
+        {
+            Debug.LogError("[CDNARVideoController] The see-through video shaders are missing or not supported " +
+                           "(Assets/Resources/ARVideo). The original material is used instead.");
+            return;
+        }
+
+        bool packed = format != VideoFormat.GreenScreen;
+        float mode = format == VideoFormat.GreenScreen ? 1f : format == VideoFormat.TransparentSideBySide ? 2f : 3f;
+        pictureShare = format == VideoFormat.TransparentSideBySide ? new Vector2(0.5f, 1f)
+                     : format == VideoFormat.TransparentStacked ? new Vector2(1f, 0.5f) : Vector2.one;
+
+        floatingMaterial = new Material(ui) { name = "SeeThroughVideoFloating" };
+        var onCard = new Material(card) { name = "SeeThroughVideo" };
+        foreach (Material m in new[] { onCard, floatingMaterial })
+        {
+            m.SetFloat("_Mode", mode);
+            m.SetColor("_MaskCol", screen);
+            m.SetFloat("_AutoKey", 1f);
+            m.SetFloat("_KeyStrength", screenRemoval);
+        }
+
+        if (videoRenderer == null) return;
+        if (old != null && old.HasProperty("_MainTex"))
+        {
+            onCard.mainTextureScale = old.mainTextureScale;
+            onCard.mainTextureOffset = old.mainTextureOffset;
+            // A still first frame made for the old material has no mask in it. The texture the
+            // player itself renders into always has to be carried over.
+            if (!packed || configuredTargetTexture != null || shaderName == "ARRISE/Video Card") onCard.mainTexture = old.mainTexture;
+        }
+        videoRenderer.material = onCard;
+        if (configuredRenderMode == VideoRenderMode.MaterialOverride) configuredTargetMaterialProperty = "_MainTex";
     }
 
     private void OnDestroy()
@@ -542,7 +644,10 @@ public class CDNARVideoController : MonoBehaviour
             {
                 showCloseButton = showCloseButton,
                 backdrop = detachedBackdrop,
-                softEdge = softEdge,
+                // a see-through video has its own outline: no frame to soften, no box to glow
+                softEdge = floatingMaterial != null ? 0f : softEdge,
+                videoMaterial = floatingMaterial,
+                pictureShare = pictureShare,
                 glideSeconds = glideSeconds,
                 screenFill = centreScreenFill,
                 motionSource = motionSource,
@@ -552,7 +657,7 @@ public class CDNARVideoController : MonoBehaviour
                 closeSprite = closeButtonSprite,
                 depthResponse = followPhoneMotion > 0f ? depthResponse : 0f,
                 hideWhileFloating = ResolveHideWhileFloating(),
-                glowStrength = ambientGlow,
+                glowStrength = floatingMaterial != null ? 0f : ambientGlow,
                 glowSpread = glowSpread,
             }, () => EndDetachedPlayback(true));
         }

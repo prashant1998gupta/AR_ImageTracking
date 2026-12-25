@@ -624,10 +624,9 @@
             //    remembers the tracker was running before the burst and restarts it once, after
             //    the last resize. If a resize never reports back, a timer finishes it anyway.
             //
-            // 2. Self-healing.  Once a second it checks three things and repairs them:
+            // 2. Self-healing.  Once a second it checks two things and repairs them (camera, videos, graphics and
+            //    sound are watched by ar-safety.js):
             //      - the tracker should be running but is not            -> start it
-            //      - the camera picture has paused or stopped advancing  -> resume it (or ask for
-            //        a tap, which iOS sometimes requires)
             //      - the AR canvas was left invisible by a resize        -> show it
             //
             // 3. Diagnostics.  Add ?ardebug=1 to the page address to see a small live status
@@ -639,9 +638,9 @@
 
                 var H = window.__arHealth = {
                     openResizes: 0, resizes: 0, lastResizeAt: 0, wasRunning: false, inResizeStop: false,
-                    wantRunning: false, heals: 0, camHeals: 0, canvasHeals: 0, forcedFinishes: 0,
+                    wantRunning: false, heals: 0, canvasHeals: 0, forcedFinishes: 0,
                     updates: 0, lastUpdateAt: 0, updateErrors: 0, inUpdate: false,
-                    camTime: -1, camMovedAt: 0, events: []
+                    camMovedAt: 0, events: []
                 };
                 var now = function () { return Date.now(); };
                 var note = function (text) {
@@ -725,25 +724,6 @@
                 }
 
                 // ---- 2. self-healing, once a second ----
-                var camNote = null;
-                var showCamNote = function (video) {
-                    if (camNote) return;
-                    camNote = document.createElement('div');
-                    camNote.textContent = 'Camera paused \u2014 tap to resume';
-                    camNote.style.cssText = 'position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));' +
-                        'transform:translateX(-50%);background:rgba(8,8,8,.9);color:#fff;border:1px solid rgba(255,255,255,.35);' +
-                        'border-radius:14px;padding:11px 20px;font:14px -apple-system,Roboto,sans-serif;z-index:2147483646;';
-                    camNote.onclick = function () {
-                        try { var p = video.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
-                        hideCamNote();
-                    };
-                    (document.body || document.documentElement).appendChild(camNote);
-                };
-                var hideCamNote = function () {
-                    if (camNote && camNote.parentNode) camNote.parentNode.removeChild(camNote);
-                    camNote = null;
-                };
-
                 setInterval(function () {
                     var t = now();
                     var visible = document.visibilityState !== 'hidden';
@@ -754,21 +734,9 @@
                         if (restart('was stopped')) H.heals++;
                     }
 
-                    // camera picture
-                    var video = document.getElementById('webcam-video');
-                    var cameraWanted = visible && video && video.srcObject && !(window.arCamera && window.arCamera.cameraPaused);
-                    if (cameraWanted) {
-                        var ct = video.currentTime;
-                        if (ct !== H.camTime) { H.camTime = ct; H.camMovedAt = t; hideCamNote(); }
-                        var stalledFor = H.camMovedAt ? t - H.camMovedAt : 0;
-                        if (video.paused || stalledFor > 2500) {
-                            try { var p = video.play(); if (p && p.catch) p.catch(function () {}); } catch (e) {}
-                            if (stalledFor > 2500 && stalledFor < 3600) { H.camHeals++; note('camera stalled, resuming'); }
-                        }
-                        if (stalledFor > 6000) showCamNote(video);   // iOS can insist on a tap
-                    } else {
-                        H.camMovedAt = t;                            // not expected to move: do not count as a stall
-                    }
+                    // camera picture: watched and repaired by ar-safety.js. It looks at the pictures, because the
+                    // camera's clock (video.currentTime), used here before, runs on in Safari when the picture is frozen.
+                    H.camMovedAt = window.ARSafety ? t - window.ARSafety.pictureAge() : t;
 
                     // canvas left invisible by a resize that never completed its fade-in
                     if (visible && quiet && window.arCamera && t - H.lastResizeAt > 2500) {
@@ -800,7 +768,7 @@
                             'page      ' + (frames - lastFrames) + ' fps\n' +
                             'camera    ' + (video ? (video.paused ? 'PAUSED' : 'playing') + ', moved ' + ((t - H.camMovedAt) / 1000).toFixed(1) + 's ago' : 'none') + '\n' +
                             'resizes   ' + H.resizes + ' (open ' + H.openResizes + ', forced ' + H.forcedFinishes + ')\n' +
-                            'repairs   tracker ' + H.heals + ', camera ' + H.camHeals + ', canvas ' + H.canvasHeals + '\n' +
+                            'repairs   tracker ' + H.heals + ', canvas ' + H.canvasHeals + '\n' +
                             (flow ? 'motion    ' + (flow.on ? 'on' : 'off') + ', ' + (flow.costMs || 0).toFixed(1) + ' ms, every ' + (flow.every || 1) + ' frame(s)\n' : '') +
                             H.events.join('\n');
                         lastUpdates = H.updates; lastFrames = frames;
@@ -1057,53 +1025,8 @@
 
 
 
-            async function OnUserTapEnableSound() {
-                var video = currentSoundUnlockVideo;
-                if (!video) {
-                    return;
-                }
-
-                var targetKey = GetVideoTargetKey(video);
-
-                if (soundUnlockButton) {
-                    soundUnlockButton.disabled = true;
-                }
-
-                window.__AR_SOUND_UNLOCK_SERIAL += 1;
-
-                try {
-                    await UnlockMediaPlayback();
-                } catch (error) {
-                    console.warn("[AR] Sound unlock failed:", error);
-                }
-
-                try {
-                    EnsureInlineVideoPlayback(video);
-                    video.pause();
-                    video.__arAllowNextPlayWithSound = true;
-                    video.muted = false;
-                    video.defaultMuted = false;
-                    video.volume = 1;
-
-                    var playPromise = video.play();
-                    if (playPromise && playPromise.catch) {
-                        await playPromise.catch(function(error) {
-                            console.warn("[AR] Video replay with sound failed:", error);
-                        });
-                    }
-                    if (targetKey) {
-                        window.__AR_TARGET_SOUND_UNLOCKS[targetKey] = true;
-                    }
-                } catch (error) {
-                    video.__arAllowNextPlayWithSound = false;
-                    currentSoundUnlockVideo = video;
-                    console.warn("[AR] Unable to enable sound on video:", error);
-                    return;
-                }
-
-                currentSoundUnlockVideo = null;
-                HideSoundUnlockPrompt();
-            }
+            // OnUserTapEnableSound() is in ar-safety.js. It never waits for an answer from the phone: on iPhones
+            // AudioContext.resume() and play() sometimes never answer, which left this cover on the screen for good.
 
             // --- WakeLock and Visibility handling ---
             var wakeLock = null;
@@ -1170,7 +1093,8 @@
                     productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
                     //webglContextAttributes: { "preserveDrawingBuffer": true },
                     // matchWebGLToCanvasSize: false, // Uncomment this to separately control WebGL canvas render size and DOM element size.
-                    // devicePixelRatio: 1, // Uncomment this to override low DPI rendering on high DPI displays.
+                    // Draw at 2x at most. A 3x phone screen would need more than twice the work, with no visible gain.
+                    devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2),
                     },
                     (progress) => {
                         var displayProgress = Math.min(1, progress / 0.9);
@@ -1500,5 +1424,7 @@
             
 
     </script>
+    <!-- Finds and repairs silent freezes (iPhone), and remembers what happened. ?ardebug=1 shows it. -->
+    <script src="ar-safety.js"></script>
 </body>
 </html>
